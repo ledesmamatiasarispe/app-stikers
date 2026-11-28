@@ -179,7 +179,8 @@ class Conversation(private val io: IO, private val workRoot: File) {
             val f = File(cur.work, "sonido-${System.nanoTime()}")
             try { fetchVideo(m, link, f) } catch (e: Exception) {
                 io.log("Error: ${e.message}")
-                io.reply("No pude ${if (link != null) "descargar" else "abrir"} ese video. Mandame otro. $CANCEL_HINT"); return
+                val why = if (e is StickerException) e.message else "No pude ${if (link != null) "descargar" else "abrir"} ese video."
+                io.reply("$why Mandame otro. $CANCEL_HINT"); return
             }
             if (!audible(f)) { io.reply("Ese video no tiene sonido. Mandame otro. $CANCEL_HINT"); return }
             useSound(cur, Sound(f, Audio.durationMs(f), fromVideo = true)); return
@@ -196,8 +197,11 @@ class Conversation(private val io: IO, private val workRoot: File) {
             } catch (e: Exception) {
                 io.log("Error: ${e.message}")
                 end()
-                io.reply(if (link != null) "No pude descargar ese video de TikTok. Puede ser privado, estar borrado, o ser de fotos."
-                         else "No pude abrir ese video. Probá mandándolo de nuevo.")
+                io.reply(when {
+                    e is StickerException -> e.message ?: "No pude descargar ese video de TikTok."
+                    link != null -> "No pude descargar ese video de TikTok. Puede ser privado, estar borrado, o ser de fotos."
+                    else -> "No pude abrir ese video. Probá mandándolo de nuevo."
+                })
                 return
             }
             askSound(ns); return

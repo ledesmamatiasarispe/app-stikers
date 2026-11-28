@@ -71,7 +71,13 @@ class EditorActivity : AppCompatActivity() {
 
         // También se puede llegar compartiendo un video desde otra app (galería, TikTok, WhatsApp…).
         if (intent?.action == Intent.ACTION_SEND) {
-            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { loadVideo(it) }
+            val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            val link = intent.getStringExtra(Intent.EXTRA_TEXT)?.let { Conversation.tiktokLink(it) }
+            when {
+                stream != null -> loadVideo(stream)
+                link != null -> loadTikTok(link)
+                else -> status.text = "Eso que compartiste no es un video ni un link de TikTok."
+            }
         }
     }
 
@@ -113,6 +119,19 @@ class EditorActivity : AppCompatActivity() {
                 status.text = "Video de ${Conversation.fmt(ms)} cargado." + if (hasSound) "" else " No tiene sonido: elegí otro sonido más abajo."
             } catch (e: Exception) {
                 status.text = e.message ?: "No pude abrir ese video."
+            }
+        }
+    }
+
+    private fun loadTikTok(link: String) {
+        status.text = "Descargando el video de TikTok…"
+        lifecycleScope.launch {
+            try {
+                val f = File(work, "tiktok-${System.nanoTime()}.mp4")
+                withContext(Dispatchers.IO) { TikTok.download(this@EditorActivity, link, f) }
+                loadVideo(Uri.fromFile(f))
+            } catch (e: Exception) {
+                status.text = (e as? StickerException)?.message ?: "No pude descargar ese video de TikTok."
             }
         }
     }
