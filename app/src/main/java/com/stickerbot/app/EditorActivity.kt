@@ -243,23 +243,9 @@ class EditorActivity : AppCompatActivity() {
             // Barra con dos topes
             editorBox.subtitle("Parte del video")
             rangeText = editorBox.live()
-            slider = RangeSlider(this).apply {
-                valueFrom = 0f
-                valueTo = max(videoMs / 1000f, 0.5f)
-                stepSize = 0f
-                setMinSeparationValue(0.5f)
-                values = listOf(startMs / 1000f, (startMs + lengthMs).coerceAtMost(videoMs) / 1000f)
-                setLabelFormatter { v -> Conversation.fmt((v * 1000).toLong()) }
-                contentDescription = "Barra de recorte. Tope de inicio y tope de fin, separados como máximo 5 segundos."
-                addOnChangeListener { s, _, fromUser ->
-                    if (!fromUser || updating) return@addOnChangeListener
-                    var a = s.values[0]; var b = s.values[1]
-                    if (b - a > 5f) {
-                        // Se mueve el otro tope para no pasar de 5 segundos.
-                        if (s.activeThumbIndex == 0 || s.focusedThumbIndex == 0) b = a + 5f else a = b - 5f
-                    }
-                    setRange((a * 1000).toLong(), ((b - a) * 1000).toLong(), from = "barra")
-                }
+            slider = windowSlider(videoMs, startMs,
+                "Barra de recorte del video. Los dos topes se mueven juntos; la distancia entre ellos es la duración del sticker.") { v ->
+                setRange(v, lengthMs, from = "barra")
             }
             editorBox.addView(slider, LinearLayout.LayoutParams(MATCH, dp(72)))
             // Alternativa con botones (más cómoda con TalkBack)
@@ -316,26 +302,69 @@ class EditorActivity : AppCompatActivity() {
         }
         val box = soundStartBox ?: return
         box.removeAllViews()
-        soundStartStepper = null
+        soundStartStepper = null; soundSlider = null; soundRangeText = null
         if (useOtherSound && otherSound != null && otherSoundMs > lengthMs + 300) {
-            soundStartMs = soundStartMs.coerceIn(0, max(0, otherSoundMs - 500))
+            box.subtitle("Parte del sonido")
+            soundRangeText = box.live()
+            soundSlider = windowSlider(otherSoundMs, soundStartMs,
+                "Barra de recorte del sonido. Los dos topes se mueven juntos; la distancia entre ellos es la duración del sticker.") { v ->
+                setSoundStart(v)
+            }
+            box.addView(soundSlider, LinearLayout.LayoutParams(MATCH, dp(72)))
             soundStartStepper = Stepper(box, "El sonido empieza en", "Medio segundo antes", "Medio segundo después",
-                { Conversation.fmt(it) }, soundStartMs, 0, max(0, otherSoundMs - 500), 500) { v -> soundStartMs = v }
+                { Conversation.fmt(it) }, soundStartMs, 0, max(0, otherSoundMs - lengthMs), 500) { v -> setSoundStart(v) }
+            setSoundStart(soundStartMs)
         }
     }
+
+    private var soundSlider: RangeSlider? = null
+    private var soundRangeText: TextView? = null
+
+    /** Mueve la parte elegida del sonido, manteniendo la duración del sticker. */
+    private fun setSoundStart(start: Long) {
+        val s = start.coerceIn(0, max(0, otherSoundMs - lengthMs))
+        soundStartMs = s
+        updating = true
+        soundSlider?.values = listOf(s / 1000f, min(s + lengthMs, otherSoundMs) / 1000f)
+        soundStartStepper?.let { it.max = max(0, otherSoundMs - lengthMs); it.value = s; it.refresh() }
+        updating = false
+        soundRangeText?.text = "Sonido desde ${Conversation.fmt(s)} hasta ${Conversation.fmt(s + lengthMs)}."
+    }
+
+    /**
+     * Barra de dos topes que se mueven juntos: la distancia entre ellos es siempre la duración del sticker
+     * (se cambia con «Dura»). Al mover cualquiera de los dos, el otro se corre lo mismo.
+     */
+    private fun windowSlider(totalMs: Long, start: Long, description: String, onMove: (Long) -> Unit): RangeSlider =
+        RangeSlider(this).apply {
+            valueFrom = 0f
+            valueTo = max(totalMs / 1000f, 0.5f)
+            stepSize = 0f
+            setMinSeparationValue(0.5f)
+            values = listOf(start / 1000f, min(start + lengthMs, totalMs) / 1000f)
+            setLabelFormatter { v -> Conversation.fmt((v * 1000).toLong()) }
+            contentDescription = description
+            addOnChangeListener { sl, _, fromUser ->
+                if (!fromUser || updating) return@addOnChangeListener
+                val len = lengthMs / 1000f
+                val thumb = if (sl.activeThumbIndex >= 0) sl.activeThumbIndex else sl.focusedThumbIndex
+                val a = (if (thumb == 1) sl.values[1] - len else sl.values[0]).coerceIn(0f, max(0f, valueTo - len))
+                onMove((a * 1000).toLong())
+            }
+        }
 
     /** Aplica un rango nuevo y actualiza barra, botones, texto y vista previa. */
     private fun setRange(start: Long, length: Long, from: String) {
         var s = start
         var l = length.coerceIn(500, StickerMaker.MAX_MS)
         if (kind == Kind.VIDEO) {
-            s = s.coerceIn(0, max(0, videoMs - 500))
-            if (s + l > videoMs) { if (from == "inicio") l = videoMs - s else s = max(0, videoMs - l) }
+            l = min(l, videoMs)
+            s = s.coerceIn(0, max(0, videoMs - l)) // la duración se respeta: se corre el inicio
         } else s = 0
         startMs = s; lengthMs = l
         updating = true
-        if (from != "barra") slider?.values = listOf(s / 1000f, (s + l) / 1000f)
-        startStepper?.let { it.value = s; it.refresh() }
+        slider?.values = listOf(s / 1000f, (s + l) / 1000f)
+        startStepper?.let { it.max = max(0, videoMs - l); it.value = s; it.refresh() }
         lengthStepper?.let { it.value = l; it.refresh() }
         updating = false
         rangeText?.text = if (kind == Kind.VIDEO) "Desde ${Conversation.fmt(s)} hasta ${Conversation.fmt(s + l)}. Dura ${Conversation.fmt(l)}."
