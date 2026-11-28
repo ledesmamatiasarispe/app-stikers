@@ -70,7 +70,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (screen == Screen.MENU || screen == Screen.AJUSTES) show(screen)
-        lifecycleScope.launch(Dispatchers.IO) { try { Updater.checkAndInstall(this@MainActivity) } catch (_: Exception) {} }
     }
 
     private fun show(s: Screen, announce: String? = null) {
@@ -101,23 +100,25 @@ class MainActivity : AppCompatActivity() {
         paintStatus(BotEngine.state.value)
 
         if (!linked) {
-            page.colorCard("🔗", "Vincular mi WhatsApp", "Lo primero: conectá la app a tu WhatsApp con un código.", Palette.VERDE) { show(Screen.VINCULAR) }
+            page.colorCard("🔗", "Vincular mi WhatsApp", "Lo primero: conectá la app a tu WhatsApp con un código.", Palette.VERDE) { beforeAction { show(Screen.VINCULAR) } }
         } else {
             val on = Prefs.botOn(this)
             page.colorCard("🤖", if (on) "Apagar el bot" else "Activar el bot",
                 if (on) "Ahora está activo y responde en tu chat contigo mismo." else "Ahora está apagado.",
                 if (on) Palette.VERDE else Palette.ROJO) {
-                if (Prefs.botOn(this)) BotService.stop(this) else startBotAsking()
-                show(Screen.MENU, announce = if (Prefs.botOn(this)) "Bot activado" else "Bot apagado")
+                beforeAction {
+                    if (Prefs.botOn(this)) BotService.stop(this) else startBotAsking()
+                    show(Screen.MENU, announce = if (Prefs.botOn(this)) "Bot activado" else "Bot apagado")
+                }
             }
         }
         page.colorCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.", Palette.VIOLETA) {
-            startActivity(Intent(this, EditorActivity::class.java))
+            beforeAction { startActivity(Intent(this, EditorActivity::class.java)) }
         }
-        page.colorCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.", Palette.AZUL) { show(Screen.AYUDA) }
+        page.colorCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.", Palette.AZUL) { beforeAction { show(Screen.AYUDA) } }
         page.colorCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.", Palette.NARANJA) { checkUpdates() }
         updateStatus = page.live()
-        page.colorCard("⚙️", "Ajustes", "Batería, permisos y desvincular.", Palette.GRIS) { show(Screen.AJUSTES) }
+        page.colorCard("⚙️", "Ajustes", "Batería, permisos y desvincular.", Palette.GRIS) { beforeAction { show(Screen.AJUSTES) } }
     }
 
     /** Estado con color: verde conectado, ámbar conectando, rojo sin conexión o sin vincular. */
@@ -132,6 +133,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var updateStatus: TextView? = null
+
+    /**
+     * Antes de cada acción del menú: si pasó más de una hora, revisa rápido si hay versión nueva.
+     * Si hay, actualiza en vez de hacer la acción; si no (o no hay internet), hace la acción.
+     */
+    private fun beforeAction(action: () -> Unit) {
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { Updater.quickCheck(this@MainActivity) }
+            if (r == null) { action(); return@launch }
+            val msg = "Hay una versión nueva, la ${r.name}. Actualizando, la app se va a reiniciar."
+            updateStatus?.text = msg
+            page.announceForAccessibility(msg)
+            try { withContext(Dispatchers.IO) { Updater.installRelease(this@MainActivity, r) } }
+            catch (e: Exception) { updateStatus?.text = "No pude actualizar: ${e.message}"; action() }
+        }
+    }
 
     private fun checkUpdates() {
         val st = updateStatus

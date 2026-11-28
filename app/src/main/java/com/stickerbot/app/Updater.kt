@@ -26,7 +26,7 @@ object Updater {
     private const val REPO = "ledesmamatiasarispe/app-stikers"
     private const val TAG = "Updater"
     private const val CHANNEL = "actualizaciones"
-    private const val CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
+    private const val CHECK_EVERY_MS = 60 * 60 * 1000L // como mucho una consulta por hora
 
     class Release(val versionCode: Long, val name: String, val apkUrl: String)
 
@@ -37,11 +37,12 @@ object Updater {
     fun canInstall(ctx: Context) = ctx.packageManager.canRequestPackageInstalls()
 
     /** Busca la última versión publicada (bloquea). null si no hay o no se pudo consultar. */
-    fun latest(): Release? {
+    fun latest(timeoutMs: Int = 15_000): Release? {
         val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
+        c.useCaches = false
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("User-Agent", "BotDeStickers")
-        c.connectTimeout = 15_000; c.readTimeout = 15_000
+        c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
         try {
             if (c.responseCode != 200) return null
             val j = JSONObject(c.inputStream.bufferedReader().readText())
@@ -55,6 +56,28 @@ object Updater {
             }
             return null
         } finally { c.disconnect() }
+    }
+
+    /**
+     * Revisión rápida antes de una acción: si pasó más de una hora desde la última, pregunta a GitHub
+     * (pocos segundos como máximo). Devuelve la versión nueva si hay una que se pueda instalar, o null.
+     * Sin internet o con error, devuelve null y la acción sigue normalmente.
+     */
+    fun quickCheck(ctx: Context): Release? {
+        val prefs = ctx.getSharedPreferences("bot", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("ultimaRevision", 0) < CHECK_EVERY_MS) return null
+        prefs.edit().putLong("ultimaRevision", now).apply()
+        val r = try { latest(timeoutMs = 4_000) } catch (e: Exception) { null } ?: return null
+        return r.takeIf { it.versionCode > currentVersionCode(ctx) && canInstall(ctx) }
+    }
+
+    /** Descarga e instala una versión (bloquea). */
+    fun installRelease(ctx: Context, r: Release) {
+        BotEngine.addLog("Descargando la versión ${r.name}")
+        val apk = File(ctx.cacheDir, "actualizacion.apk")
+        download(r.apkUrl, apk)
+        install(ctx, apk)
     }
 
     /**
@@ -73,10 +96,7 @@ object Updater {
             notify(ctx, "Hay una versión nueva", "Abrí Bot de Stickers y tocá «Permitir actualizaciones automáticas».", null)
             return "Hay una versión nueva, pero falta el permiso para instalarla. Tocá «Permitir actualizaciones automáticas»."
         }
-        BotEngine.addLog("Descargando la versión ${r.name}")
-        val apk = File(ctx.cacheDir, "actualizacion.apk")
-        download(r.apkUrl, apk)
-        install(ctx, apk)
+        installRelease(ctx, r)
         return "Instalando la versión ${r.name}…"
     }
 
