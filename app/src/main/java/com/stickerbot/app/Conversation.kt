@@ -16,7 +16,7 @@ import kotlin.math.roundToLong
  *      largo → primeros 5 s / desde qué segundo (+ cuántos segundos) / varios stickers seguidos.
  *   3. Tras un sticker de sonido largo: ajustes "desde 8" / "dura 3".
  */
-class Conversation(private val io: IO, private val workRoot: File) {
+class Conversation(private val io: IO, private val workRoot: File, private val processDir: File) {
 
     /** Lo que la conversación necesita del resto de la app. */
     interface IO {
@@ -153,6 +153,30 @@ class Conversation(private val io: IO, private val workRoot: File) {
     private fun end() {
         s?.work?.deleteRecursively()
         s = null
+        ProcessStore.setActive(processDir, false) // queda como «último proceso» para editarlo en la app
+    }
+
+    /** La app terminó el proceso desde el editor: el bot deja de esperar respuesta. */
+    fun finishedInApp() { if (s != null) end() }
+
+    /** Guarda el proceso actual para que la app lo pueda abrir en el editor. */
+    private fun snapshot(ss: Session, start: Long = ss.cutStart, length: Long = ss.cutLength, repeat: Boolean = false) {
+        try {
+            val snd = ss.sound
+            val visualMs = if (ss.kind == "video") StickerMaker.videoDurationMs(ss.visual) else 0
+            val parts = ArrayList<String>()
+            parts += if (ss.kind == "video") "Video de ${fmt(visualMs)}" else "Sticker"
+            parts += when {
+                snd == null -> "todavía sin sonido elegido"
+                snd.own -> "con su propio sonido"
+                snd.fromVideo -> "con el sonido de otro video, de ${fmt(snd.ms)}"
+                else -> "con un audio de ${fmt(snd.ms)}"
+            }
+            if (snd != null && (start > 0 || length < MAX)) parts += "desde el segundo ${fmt(start).removeSuffix(" segundos").removeSuffix(" segundo")}, dura ${fmt(length)}"
+            if (repeat) parts += "repetido"
+            ProcessStore.save(processDir, ss.kind, ss.visual, ss.visualHasSound, snd?.own == true, snd?.file,
+                snd?.ms ?: 0, start, length, repeat, parts.joinToString(", ") + ".", active = true)
+        } catch (e: Exception) { io.log("No pude guardar el proceso: ${e.message}") }
     }
 
     private fun begin(kind: String): Session {
@@ -170,6 +194,7 @@ class Conversation(private val io: IO, private val workRoot: File) {
 
         if (cur != null && m.kind == "texto" && word(m.text) in CANCEL) {
             end()
+            ProcessStore.clear(processDir)
             io.reply("Listo, cancelado. Cuando quieras, mandame otro video o sticker.")
             return
         }
@@ -291,6 +316,7 @@ class Conversation(private val io: IO, private val workRoot: File) {
     }
 
     private fun askSound(ss: Session) {
+        snapshot(ss)
         ss.step = "sonido"
         val what = when {
             ss.kind == "sticker" -> "tu sticker"
@@ -302,6 +328,8 @@ class Conversation(private val io: IO, private val workRoot: File) {
 
     private fun useSound(ss: Session, snd: Sound) {
         ss.sound = snd
+        ss.cutStart = 0; ss.cutLength = MAX
+        snapshot(ss)
         val name = when { snd.own -> "El sonido del video"; snd.fromVideo -> "El sonido de ese video"; else -> "El audio" }
         when {
             snd.ms in 1 until SHORT -> {
@@ -325,6 +353,7 @@ class Conversation(private val io: IO, private val workRoot: File) {
         try {
             val st = StickerMaker.make(ss.visual, ss.sound!!.file, ss.work, start, length, repeat)
             io.sendSticker(st)
+            snapshot(ss, start, length, repeat)
             io.log("Sticker enviado (${st.seconds} s)")
         } catch (e: Exception) {
             io.log("Error: ${e.message}")

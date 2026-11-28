@@ -1,12 +1,15 @@
 package com.stickerbot.app
 
 import android.content.Intent
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,27 +30,44 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Editor: elegís un video, marcás la parte (máximo 5 segundos) con la barra de dos topes
- * o con los botones − y +, elegís el sonido y lo mandás a tu chat de WhatsApp.
+ * Editor: elegís un video (o abrís el proceso actual del bot), marcás la parte (máximo 5 segundos)
+ * con la barra de dos topes o con los botones − y +, elegís el sonido y lo mandás a tu chat de WhatsApp.
+ * También acepta stickers (los que el bot recibió en el chat): ahí se elige solo el sonido y la duración.
  */
 class EditorActivity : AppCompatActivity() {
-    private val work by lazy { File(cacheDir, "editor").apply { mkdirs() } }
-    private var video: File? = null
-    private var videoMs = 0L
-    private var otherSound: File? = null
-    private var useOtherSound = false
+    companion object {
+        /** Extra del intent: abrir el proceso actual del bot. */
+        const val EXTRA_PROCESO = "proceso"
+    }
 
-    private var startMs = 0L
+    private enum class Kind { VIDEO, STICKER }
+
+    private val work by lazy { File(cacheDir, "editor").apply { mkdirs() } }
+    private var visual: File? = null
+    private var kind = Kind.VIDEO
+    private var videoMs = 0L
+    private var videoHasSound = false
+    private var otherSound: File? = null
+    private var otherSoundMs = 0L
+    private var useOtherSound = false
+    private var fromProcess = false
+
+    private var startMs = 0L          // dónde empieza la parte del video
     private var lengthMs = StickerMaker.MAX_MS
+    private var soundStartMs = 0L     // dónde empieza el otro sonido
 
     private lateinit var page: LinearLayout
     private lateinit var editorBox: LinearLayout
     private lateinit var status: TextView
     private var player: ExoPlayer? = null
+    private var soundPlayer: ExoPlayer? = null
+    private var stickerView: ImageView? = null
     private var slider: RangeSlider? = null
     private var rangeText: TextView? = null
     private var startStepper: Stepper? = null
     private var lengthStepper: Stepper? = null
+    private var soundStartStepper: Stepper? = null
+    private var soundStartBox: LinearLayout? = null
     private var playButton: MaterialButton? = null
     private val handler = Handler(Looper.getMainLooper())
     private var updating = false
@@ -60,23 +80,28 @@ class EditorActivity : AppCompatActivity() {
         BotEngine.init(this)
         page = scrollPage(back = true)
         supportActionBar?.setDisplayShowTitleEnabled(false)
-        page.title("Editor de stickers")
-        page.body("Elegí un video, marcá la parte que querés (hasta 5 segundos) y mandala a tu chat de WhatsApp como sticker con sonido.")
-        page.primary("Elegir un video") {
+        fromProcess = intent?.getBooleanExtra(EXTRA_PROCESO, false) == true
+        page.title(if (fromProcess) "Editar el proceso actual" else "Editor de stickers")
+        page.body(if (fromProcess) "Esto es lo que estabas haciendo con el bot en el chat. Ajustalo y mandalo cuando quieras."
+                  else "Elegí un video, marcá la parte que querés (hasta 5 segundos) y mandala a tu chat de WhatsApp como sticker con sonido.")
+        if (!fromProcess) page.primary("Elegir un video") {
             pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         }
         status = page.live()
         editorBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(editorBox)
 
-        // También se puede llegar compartiendo un video desde otra app (galería, TikTok, WhatsApp…).
-        if (intent?.action == Intent.ACTION_SEND) {
-            val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            val link = intent.getStringExtra(Intent.EXTRA_TEXT)?.let { Conversation.tiktokLink(it) }
-            when {
-                stream != null -> loadVideo(stream)
-                link != null -> loadTikTok(link)
-                else -> status.text = "Eso que compartiste no es un video ni un link de TikTok."
+        when {
+            fromProcess -> loadProcess()
+            // También se puede llegar compartiendo un video o un link de TikTok desde otra app.
+            intent?.action == Intent.ACTION_SEND -> {
+                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val link = intent.getStringExtra(Intent.EXTRA_TEXT)?.let { Conversation.tiktokLink(it) }
+                when {
+                    stream != null -> loadVideo(stream)
+                    link != null -> loadTikTok(link)
+                    else -> status.text = "Eso que compartiste no es un video ni un link de TikTok."
+                }
             }
         }
     }
@@ -85,13 +110,12 @@ class EditorActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        player?.pause()
-        updatePlayButton()
+        stopPreview()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        player?.release()
+        player?.release(); soundPlayer?.release()
         super.onDestroy()
     }
 
@@ -103,6 +127,33 @@ class EditorActivity : AppCompatActivity() {
         return f
     }
 
+    /** Abre lo que el bot estaba haciendo: el mismo video o sticker, sonido y recorte. */
+    private fun loadProcess() {
+        val p = BotEngine.currentProcess(this)
+        if (p == null) { status.text = "No hay ningún proceso del bot para editar."; return }
+        lifecycleScope.launch {
+            try {
+                // Copia propia: el bot puede seguir con otra cosa mientras editás.
+                val v = File(work, "proceso-visual-${System.nanoTime()}")
+                val snd = p.sound?.let { File(work, "proceso-sonido-${System.nanoTime()}") }
+                withContext(Dispatchers.IO) { p.visual.copyTo(v); p.sound?.copyTo(snd!!) }
+                visual = v
+                kind = if (p.kind == "sticker") Kind.STICKER else Kind.VIDEO
+                videoMs = if (kind == Kind.VIDEO) withContext(Dispatchers.IO) { StickerMaker.videoDurationMs(v) } else 0
+                videoHasSound = kind == Kind.VIDEO && p.visualHasSound
+                otherSound = snd
+                otherSoundMs = snd?.let { withContext(Dispatchers.IO) { Audio.durationMs(it) } } ?: 0
+                useOtherSound = snd != null || !videoHasSound
+                lengthMs = p.length.coerceIn(500, StickerMaker.MAX_MS)
+                if (p.ownSound) startMs = p.start else soundStartMs = p.start
+                buildEditor()
+                status.text = p.summary
+            } catch (e: Exception) {
+                status.text = "No pude abrir el proceso: ${e.message}"
+            }
+        }
+    }
+
     private fun loadVideo(uri: Uri) {
         status.text = "Abriendo el video…"
         lifecycleScope.launch {
@@ -110,13 +161,12 @@ class EditorActivity : AppCompatActivity() {
                 val f = withContext(Dispatchers.IO) { copyToCache(uri, "video") }
                 val ms = withContext(Dispatchers.IO) { StickerMaker.videoDurationMs(f) }
                 if (ms <= 0) throw StickerException("No pude leer ese video.")
-                video?.delete()
-                video = f; videoMs = ms
+                visual = f; kind = Kind.VIDEO; videoMs = ms
                 startMs = 0; lengthMs = min(StickerMaker.MAX_MS, ms)
-                val hasSound = withContext(Dispatchers.IO) { Audio.hasAudio(f) }
-                useOtherSound = !hasSound
-                buildEditor(hasSound)
-                status.text = "Video de ${Conversation.fmt(ms)} cargado." + if (hasSound) "" else " No tiene sonido: elegí otro sonido más abajo."
+                videoHasSound = withContext(Dispatchers.IO) { Audio.hasAudio(f) }
+                useOtherSound = !videoHasSound
+                buildEditor()
+                status.text = "Video de ${Conversation.fmt(ms)} cargado." + if (videoHasSound) "" else " No tiene sonido: elegí otro sonido más abajo."
             } catch (e: Exception) {
                 status.text = e.message ?: "No pude abrir ese video."
             }
@@ -141,88 +191,110 @@ class EditorActivity : AppCompatActivity() {
             try {
                 val f = withContext(Dispatchers.IO) { copyToCache(uri, "sonido") }
                 if (!withContext(Dispatchers.IO) { Audio.hasAudio(f) }) throw StickerException("Ese archivo no tiene sonido.")
-                otherSound?.delete()
                 otherSound = f
+                otherSoundMs = withContext(Dispatchers.IO) { Audio.durationMs(f) }
+                soundStartMs = 0
                 useOtherSound = true
-                soundLabel?.text = "Sonido elegido: ${Conversation.fmt(Audio.durationMs(f))}. Si es más corto que la parte del video, se repite."
-                refreshSoundButtons()
+                prepareSoundPlayer()
+                refreshSound()
+                status.text = "Sonido elegido: ${Conversation.fmt(otherSoundMs)}."
             } catch (e: Exception) {
                 status.text = e.message ?: "No pude abrir ese sonido."
             }
         }
     }
 
-    // ---------- Editor ----------
+    // ---------- Armar la pantalla ----------
 
     private var soundLabel: TextView? = null
     private var ownSoundButton: MaterialButton? = null
     private var otherSoundButton: MaterialButton? = null
 
-    private fun buildEditor(hasSound: Boolean) {
+    private fun buildEditor() {
         editorBox.removeAllViews()
-        player?.release()
+        player?.release(); player = null
+        stickerView = null; slider = null; startStepper = null
 
         // Vista previa
-        val p = ExoPlayer.Builder(this).build().also { player = it }
-        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(video!!)))
-        p.prepare()
-        val view = PlayerView(this).apply {
-            player = p
-            useController = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setBackgroundColor(0xFF000000.toInt())
-        }
-        editorBox.addView(FrameLayout(this).apply { addView(view) }, LinearLayout.LayoutParams(MATCH, dp(260)).apply { topMargin = dp(12) })
-        playButton = editorBox.secondary("Reproducir la parte elegida") { togglePlay() }
-
-        // Barra con dos topes
-        editorBox.subtitle("Parte del video")
-        rangeText = editorBox.live()
-        val totalSec = videoMs / 1000f
-        slider = RangeSlider(this).apply {
-            valueFrom = 0f
-            valueTo = max(totalSec, 0.5f)
-            stepSize = 0f
-            setMinSeparationValue(0.5f)
-            values = listOf(0f, lengthMs / 1000f)
-            setLabelFormatter { v -> Conversation.fmt((v * 1000).toLong()) }
-            contentDescription = "Barra de recorte. Tope de inicio y tope de fin, separados como máximo 5 segundos."
-            addOnChangeListener { s, _, fromUser ->
-                if (!fromUser || updating) return@addOnChangeListener
-                var a = s.values[0]; var b = s.values[1]
-                if (b - a > 5f) {
-                    // Se mueve el otro tope para no pasar de 5 segundos.
-                    if (s.activeThumbIndex == 0 || s.focusedThumbIndex == 0) b = a + 5f else a = b - 5f
-                }
-                setRange((a * 1000).toLong(), ((b - a) * 1000).toLong(), from = "barra")
+        val previewBox = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        if (kind == Kind.VIDEO) {
+            val p = ExoPlayer.Builder(this).build().also { player = it }
+            p.setMediaItem(MediaItem.fromUri(Uri.fromFile(visual!!)))
+            p.prepare()
+            p.seekTo(startMs)
+            previewBox.addView(PlayerView(this).apply {
+                player = p; useController = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+        } else {
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "Vista previa del sticker"
+                setImageDrawable(ImageDecoder.decodeDrawable(ImageDecoder.createSource(visual!!)))
             }
+            stickerView = iv
+            previewBox.addView(iv)
         }
-        editorBox.addView(slider, LinearLayout.LayoutParams(MATCH, dp(72)))
+        editorBox.addView(previewBox, LinearLayout.LayoutParams(MATCH, dp(260)).apply { topMargin = dp(12) })
+        prepareSoundPlayer()
+        playButton = editorBox.secondary("Reproducir cómo va a quedar") { togglePlay() }
 
-        // Alternativa con botones (más cómoda con TalkBack)
-        startStepper = Stepper(editorBox, "Empieza en", "Empezar medio segundo antes", "Empezar medio segundo después",
-            { Conversation.fmt(it) }, startMs, 0, max(0, videoMs - 500), 500) { v -> setRange(v, lengthMs, from = "inicio") }
+        if (kind == Kind.VIDEO) {
+            // Barra con dos topes
+            editorBox.subtitle("Parte del video")
+            rangeText = editorBox.live()
+            slider = RangeSlider(this).apply {
+                valueFrom = 0f
+                valueTo = max(videoMs / 1000f, 0.5f)
+                stepSize = 0f
+                setMinSeparationValue(0.5f)
+                values = listOf(startMs / 1000f, (startMs + lengthMs).coerceAtMost(videoMs) / 1000f)
+                setLabelFormatter { v -> Conversation.fmt((v * 1000).toLong()) }
+                contentDescription = "Barra de recorte. Tope de inicio y tope de fin, separados como máximo 5 segundos."
+                addOnChangeListener { s, _, fromUser ->
+                    if (!fromUser || updating) return@addOnChangeListener
+                    var a = s.values[0]; var b = s.values[1]
+                    if (b - a > 5f) {
+                        // Se mueve el otro tope para no pasar de 5 segundos.
+                        if (s.activeThumbIndex == 0 || s.focusedThumbIndex == 0) b = a + 5f else a = b - 5f
+                    }
+                    setRange((a * 1000).toLong(), ((b - a) * 1000).toLong(), from = "barra")
+                }
+            }
+            editorBox.addView(slider, LinearLayout.LayoutParams(MATCH, dp(72)))
+            // Alternativa con botones (más cómoda con TalkBack)
+            startStepper = Stepper(editorBox, "Empieza en", "Empezar medio segundo antes", "Empezar medio segundo después",
+                { Conversation.fmt(it) }, startMs, 0, max(0, videoMs - 500), 500) { v -> setRange(v, lengthMs, from = "inicio") }
+        } else {
+            editorBox.subtitle("Duración")
+            rangeText = editorBox.live()
+        }
+        val maxLen = if (kind == Kind.VIDEO) min(StickerMaker.MAX_MS, videoMs) else StickerMaker.MAX_MS
         lengthStepper = Stepper(editorBox, "Dura", "Medio segundo menos", "Medio segundo más",
-            { Conversation.fmt(it) }, lengthMs, 500, min(StickerMaker.MAX_MS, videoMs), 500) { v -> setRange(startMs, v, from = "duracion") }
+            { Conversation.fmt(it) }, lengthMs, 500, maxLen, 500) { v -> setRange(startMs, v, from = "duracion") }
 
         // Sonido
         editorBox.subtitle("Sonido")
-        ownSoundButton = editorBox.secondary("") { if (hasSound) { useOtherSound = false; refreshSoundButtons() } }
-        ownSoundButton?.isEnabled = hasSound
+        ownSoundButton = editorBox.secondary("") { if (videoHasSound) { useOtherSound = false; refreshSound() } }
+        ownSoundButton?.visibility = if (kind == Kind.VIDEO) View.VISIBLE else View.GONE
+        ownSoundButton?.isEnabled = videoHasSound
         otherSoundButton = editorBox.secondary("") {
-            if (otherSound == null) pickSound.launch(arrayOf("audio/*", "video/*")) else { useOtherSound = true; refreshSoundButtons() }
+            if (otherSound == null) pickSound.launch(arrayOf("audio/*", "video/*")) else { useOtherSound = true; refreshSound() }
         }
         editorBox.secondary("Elegir otro archivo de sonido") { pickSound.launch(arrayOf("audio/*", "video/*")) }
         soundLabel = editorBox.body("", muted = true)
-        refreshSoundButtons()
+        soundStartBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        editorBox.addView(soundStartBox)
 
         // Enviar
         editorBox.space(8)
         editorBox.primary("Mandar a mi chat de WhatsApp") { send() }
         setRange(startMs, lengthMs, from = "inicio")
+        refreshSound()
     }
 
-    private fun refreshSoundButtons() {
+    /** Botones de sonido + «El sonido empieza en», que solo aparece si el otro sonido es más largo que el sticker. */
+    private fun refreshSound() {
         val own = !useOtherSound
         ownSoundButton?.text = (if (own) "✓ " else "") + "Sonido del propio video"
         ownSoundButton?.contentDescription = "Sonido del propio video. " + when {
@@ -230,75 +302,113 @@ class EditorActivity : AppCompatActivity() {
             own -> "Elegido."
             else -> "No elegido."
         }
-        otherSoundButton?.text = (if (!own) "✓ " else "") + "Otro sonido (audio o video)"
-        otherSoundButton?.contentDescription = "Otro sonido, de un audio o un video. " + when {
+        val otherName = if (kind == Kind.VIDEO) "Otro sonido (audio o video)" else "Sonido (audio o video)"
+        otherSoundButton?.text = (if (!own) "✓ " else "") + otherName
+        otherSoundButton?.contentDescription = "$otherName. " + when {
             otherSound == null -> "Todavía no elegiste ninguno."
             !own -> "Elegido."
             else -> "No elegido."
+        }
+        soundLabel?.text = when {
+            !useOtherSound || otherSound == null -> ""
+            otherSoundMs < lengthMs -> "El sonido dura ${Conversation.fmt(otherSoundMs)}, menos que el sticker: se repite hasta completarlo."
+            else -> "El sonido dura ${Conversation.fmt(otherSoundMs)}."
+        }
+        val box = soundStartBox ?: return
+        box.removeAllViews()
+        soundStartStepper = null
+        if (useOtherSound && otherSound != null && otherSoundMs > lengthMs + 300) {
+            soundStartMs = soundStartMs.coerceIn(0, max(0, otherSoundMs - 500))
+            soundStartStepper = Stepper(box, "El sonido empieza en", "Medio segundo antes", "Medio segundo después",
+                { Conversation.fmt(it) }, soundStartMs, 0, max(0, otherSoundMs - 500), 500) { v -> soundStartMs = v }
         }
     }
 
     /** Aplica un rango nuevo y actualiza barra, botones, texto y vista previa. */
     private fun setRange(start: Long, length: Long, from: String) {
-        var s = start.coerceIn(0, max(0, videoMs - 500))
+        var s = start
         var l = length.coerceIn(500, StickerMaker.MAX_MS)
-        if (s + l > videoMs) { if (from == "inicio") l = videoMs - s else s = max(0, videoMs - l) }
+        if (kind == Kind.VIDEO) {
+            s = s.coerceIn(0, max(0, videoMs - 500))
+            if (s + l > videoMs) { if (from == "inicio") l = videoMs - s else s = max(0, videoMs - l) }
+        } else s = 0
         startMs = s; lengthMs = l
         updating = true
         if (from != "barra") slider?.values = listOf(s / 1000f, (s + l) / 1000f)
         startStepper?.let { it.value = s; it.refresh() }
         lengthStepper?.let { it.value = l; it.refresh() }
         updating = false
-        rangeText?.text = "Desde ${Conversation.fmt(s)} hasta ${Conversation.fmt(s + l)}. Dura ${Conversation.fmt(l)}."
+        rangeText?.text = if (kind == Kind.VIDEO) "Desde ${Conversation.fmt(s)} hasta ${Conversation.fmt(s + l)}. Dura ${Conversation.fmt(l)}."
+                          else "El sticker dura ${Conversation.fmt(l)}."
         player?.seekTo(s)
+        if (from == "duracion") refreshSound()
     }
 
-    // ---------- Vista previa ----------
+    // ---------- Vista previa (imagen y sonido juntos) ----------
+
+    private fun prepareSoundPlayer() {
+        soundPlayer?.release(); soundPlayer = null
+        val snd = otherSound ?: return
+        soundPlayer = ExoPlayer.Builder(this).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(snd))); prepare() }
+    }
+
+    private var previewEndsAt = 0L
 
     private val loopCheck = object : Runnable {
         override fun run() {
-            val p = player ?: return
-            if (p.isPlaying && p.currentPosition >= startMs + lengthMs) {
-                p.pause(); p.seekTo(startMs); updatePlayButton()
-                return
-            }
+            if (System.currentTimeMillis() >= previewEndsAt) { stopPreview(); return }
+            // Sonido corto: se repite, igual que en el sticker.
+            soundPlayer?.let { sp -> if (!sp.isPlaying && useOtherSound) { sp.seekTo(soundStartMs); sp.play() } }
+            // Video más corto que el sticker: vuelve al principio de la parte.
+            player?.let { p -> if (p.currentPosition >= startMs + lengthMs || p.playbackState == androidx.media3.common.Player.STATE_ENDED) { p.seekTo(startMs); p.play() } }
             handler.postDelayed(this, 50)
         }
     }
 
     private fun togglePlay() {
-        val p = player ?: return
-        if (p.isPlaying) { p.pause() } else {
-            p.seekTo(startMs); p.play()
-            handler.removeCallbacks(loopCheck); handler.post(loopCheck)
-        }
-        handler.postDelayed({ updatePlayButton() }, 100)
+        if (previewEndsAt > System.currentTimeMillis()) { stopPreview(); return }
+        val withOther = useOtherSound && otherSound != null
+        player?.let { p -> p.volume = if (withOther) 0f else 1f; p.seekTo(startMs); p.play() }
+        if (withOther) soundPlayer?.let { it.seekTo(soundStartMs); it.play() }
+        (stickerView?.drawable as? AnimatedImageDrawable)?.start()
+        previewEndsAt = System.currentTimeMillis() + lengthMs
+        handler.removeCallbacks(loopCheck); handler.post(loopCheck)
+        playButton?.text = "Pausar"
     }
 
-    private fun updatePlayButton() {
-        playButton?.text = if (player?.isPlaying == true) "Pausar" else "Reproducir la parte elegida"
+    private fun stopPreview() {
+        previewEndsAt = 0
+        handler.removeCallbacks(loopCheck)
+        player?.pause(); player?.seekTo(startMs)
+        soundPlayer?.pause()
+        (stickerView?.drawable as? AnimatedImageDrawable)?.stop()
+        playButton?.text = "Reproducir cómo va a quedar"
     }
 
     // ---------- Enviar ----------
 
     private fun send() {
-        val v = video ?: return
+        val v = visual ?: return
         if (!BotEngine.isLinked) { status.text = "Primero vinculá tu WhatsApp en la pantalla principal."; return }
-        if (useOtherSound && otherSound == null) { status.text = "Elegí primero el otro sonido."; return }
-        player?.pause()
+        if (useOtherSound && otherSound == null) { status.text = "Elegí primero el sonido."; return }
+        stopPreview()
         status.text = "Armando el sticker…"
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    val progress: (String) -> Unit = { msg -> runOnUiThread { status.text = msg } }
                     val st = if (useOtherSound) {
-                        StickerMaker.make(v, otherSound, work, 0, lengthMs, repeat = Audio.durationMs(otherSound!!) < lengthMs,
-                            visualStartMs = startMs, visualLengthMs = lengthMs) { msg -> runOnUiThread { status.text = msg } }
+                        val repeat = otherSoundMs - soundStartMs < lengthMs
+                        if (kind == Kind.VIDEO) StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat,
+                            visualStartMs = startMs, visualLengthMs = lengthMs, progress = progress)
+                        else StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat, progress = progress)
                     } else {
-                        StickerMaker.make(v, null, work, startMs, lengthMs) { msg -> runOnUiThread { status.text = msg } }
+                        StickerMaker.make(v, null, work, startMs, lengthMs, progress = progress)
                     }
                     runOnUiThread { status.text = "Mandando a WhatsApp…" }
                     BotEngine.sendSticker(st)
                 }
+                if (fromProcess) BotEngine.finishProcessInApp()
                 status.text = "Listo. El sticker está en tu chat contigo mismo de WhatsApp."
             } catch (e: Exception) {
                 status.text = e.message ?: "No pude mandar el sticker."

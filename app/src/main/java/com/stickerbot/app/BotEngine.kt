@@ -38,7 +38,7 @@ object BotEngine {
     fun init(ctx: Context) {
         if (bot != null) return
         app = ctx.applicationContext
-        conversation = Conversation(convIO, File(app.cacheDir, "bot").apply { mkdirs() })
+        conversation = Conversation(convIO, File(app.cacheDir, "bot").apply { mkdirs() }, processDir(app))
         bot = Wacore.new_(File(app.filesDir, "whatsapp").path, listener)
         _state.value = if (bot!!.isLinked) State.DESCONECTADO else State.SIN_VINCULAR
     }
@@ -89,6 +89,14 @@ object BotEngine {
         bot = Wacore.new_(File(app.filesDir, "whatsapp").path, listener)
         _state.value = State.SIN_VINCULAR
     }
+
+    // ---------- Proceso actual (lo que el bot está haciendo en el chat) ----------
+
+    fun processDir(ctx: Context) = File(ctx.filesDir, "proceso")
+    fun currentProcess(ctx: Context): Proceso? = ProcessStore.load(processDir(ctx))
+
+    /** El usuario terminó el proceso en el editor de la app: el bot deja de esperar respuesta en el chat. */
+    fun finishProcessInApp() { worker.execute { conversation.finishedInApp() } }
 
     // ---------- Envío (también lo usa el editor) ----------
 

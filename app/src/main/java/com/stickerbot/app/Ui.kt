@@ -410,4 +410,5 @@ object Palette {
     const val CABECERA_1 = 0xFF0F6E46.toInt()
     const val CABECERA_2 = 0xFF5B2FA8.toInt()
     const val ROSA = 0xFFAD1457.toInt()
+    const val TURQUESA = 0xFF00695C.toInt()
 }

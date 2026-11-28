@@ -115,6 +115,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // Lo que el bot está haciendo en el chat (o lo último que hizo), para seguirlo en el editor.
+        BotEngine.currentProcess(this)?.let { p ->
+            page.colorCard("✏️", if (p.active) "Editar el proceso actual" else "Editar el último sticker",
+                p.summary + if (p.active) " El bot está esperando tu respuesta en el chat." else "", Palette.TURQUESA) {
+                beforeAction { startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_PROCESO, true)) }
+            }
+        }
         page.colorCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.", Palette.VIOLETA) {
             beforeAction { startActivity(Intent(this, EditorActivity::class.java)) }
         }
