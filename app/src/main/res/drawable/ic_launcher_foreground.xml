@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- cara sonriente -->
+    <path android:fillColor="#FFFFD54F"
+        android:pathData="M54,30a24,24 0 1,0 0.01,0z" />
+    <path android:fillColor="#FF333333"
+        android:pathData="M45,48a3,3 0 1,0 0.01,0z M63,48a3,3 0 1,0 0.01,0z" />
+    <path android:strokeColor="#FF333333" android:strokeWidth="3"
+        android:fillColor="#00000000"
+        android:pathData="M43,59 Q54,69 65,59" />
+    <!-- ondas de sonido -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3"
+        android:fillColor="#00000000"
+        android:pathData="M82,44 Q88,54 82,64 M88,38 Q97,54 88,70" />
+</vector>

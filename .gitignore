@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+local.properties
+.kotlin/
+*.jks
+*.keystore
+*.properties.local
+# El núcleo compilado se genera con scripts/compilar-nucleo.sh
+app/libs/

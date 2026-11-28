@@ -1,0 +1,150 @@
+package com.stickerbot.app
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.MediaMetadataRetriever
+import java.io.File
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+class StickerException(msg: String) : Exception(msg)
+
+/** Resultado listo para mandar por WhatsApp. */
+class SoundSticker(val webp: File, val ogg: File, val seconds: Long, val waveform: ByteArray)
+
+/**
+ * Arma un sticker con sonido: WebP animado 512x512 (menos de 500 KB) + audio Ogg/Opus.
+ * La animación siempre se repite hasta cubrir el sonido (WhatsApp la corta al terminar).
+ */
+object StickerMaker {
+    const val SIZE = 512
+    const val MAX_MS = 5000L
+    private const val MAX_BYTES = 500 * 1024
+
+    enum class Kind { ANIMATED_WEBP, IMAGE, VIDEO }
+
+    fun kindOf(file: File): Kind {
+        val head = file.inputStream().use { s -> ByteArray(16).also { s.read(it) } }
+        val isWebp = String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WEBP"
+        if (isWebp) return if (WebpTools.isAnimated(file.readBytes())) Kind.ANIMATED_WEBP else Kind.IMAGE
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, opts)
+        return if (opts.outWidth > 0) Kind.IMAGE else Kind.VIDEO
+    }
+
+    fun videoDurationMs(file: File): Long = MediaMetadataRetriever().use {
+        it.setDataSource(file.path)
+        it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+    }
+
+    /**
+     * visual: video, sticker o imagen. sound: archivo con el sonido, o null para usar el del propio video.
+     * startMs / lengthMs: qué parte del sonido usar. repeat: repetir un sonido corto hasta 5 s.
+     */
+    fun make(visual: File, sound: File?, work: File, startMs: Long = 0, lengthMs: Long = MAX_MS,
+             repeat: Boolean = false, visualStartMs: Long? = null, visualLengthMs: Long? = null,
+             progress: (String) -> Unit = {}): SoundSticker {
+        val soundSrc = sound ?: visual
+        if (!Audio.hasAudio(soundSrc)) throw StickerException(if (sound != null) "No encontré sonido en ese audio." else "Ese video no tiene sonido.")
+        val total = Audio.durationMs(soundSrc).takeIf { it > 0 } ?: MAX_MS
+        val start = startMs.coerceIn(0, max(0, total - 500))
+        val dur = if (repeat) min(lengthMs, MAX_MS) else min(total - start, min(lengthMs, MAX_MS)).coerceAtLeast(300)
+
+        progress("Preparando el sonido")
+        val raw = Audio.decode(soundSrc, start, if (repeat) Long.MAX_VALUE / 4 else dur)
+        if (Audio.isSilent(raw)) throw StickerException(
+            if (start > 0) "Desde ahí el sonido es puro silencio." else "Ese sonido es puro silencio al principio.")
+        val pcm = Audio.fit(raw, dur, repeat)
+
+        progress("Preparando la imagen")
+        val webpBytes = when (kindOf(visual)) {
+            Kind.ANIMATED_WEBP -> animatedSticker(visual.readBytes(), dur, progress)
+            Kind.IMAGE -> {
+                val bmp = BitmapFactory.decodeFile(visual.path) ?: throw StickerException("No pude abrir esa imagen.")
+                val sq = toSquare(bmp)
+                val count = max(2, ceil(dur / 500.0).toInt())
+                encode(List(count) { sq }, 500, progress)
+            }
+            Kind.VIDEO -> {
+                // Con su propio sonido, la imagen se corta en el mismo punto que el sonido.
+                // Con otro sonido, se usa la parte de video pedida (o desde el principio) y se repite.
+                val vStart = visualStartMs ?: if (sound == null) start else 0
+                val vLen = visualLengthMs ?: if (sound == null) dur else Long.MAX_VALUE
+                encode(videoFrames(visual, vStart, dur, loopLength = vLen, progress), frameMs(dur), progress)
+            }
+        }
+        val webp = File(work, "sticker-${System.nanoTime()}.webp").apply { writeBytes(webpBytes) }
+        val ogg = File(work, "audio-${System.nanoTime()}.ogg")
+        progress("Preparando el audio")
+        Audio.encodeOgg(pcm, ogg)
+        return SoundSticker(webp, ogg, max(1, Math.round(dur / 1000.0)), Audio.waveform(pcm))
+    }
+
+    private fun fps(durMs: Long) = if (durMs <= 4000) 10 else 8
+    private fun frameMs(durMs: Long) = 1000 / fps(durMs)
+
+    private fun videoFrames(file: File, startMs: Long, durMs: Long, loopLength: Long, progress: (String) -> Unit): List<Bitmap> {
+        val videoDur = videoDurationMs(file).coerceAtLeast(1)
+        val span = min(loopLength, videoDur - startMs).coerceAtLeast(1)
+        val step = frameMs(durMs)
+        val count = max(1, (durMs / step).toInt())
+        return MediaMetadataRetriever().use { r ->
+            r.setDataSource(file.path)
+            List(count) { i ->
+                if (i % 10 == 0) progress("Leyendo el video, cuadro ${i + 1} de $count")
+                val t = (startMs + (i.toLong() * step) % span).coerceAtMost(videoDur - 1)
+                val us = t * 1000
+                val f = r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, 768, 768)
+                    ?: r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: throw StickerException("No pude leer el video.")
+                toSquare(f).also { f.recycle() }
+            }
+        }
+    }
+
+    private fun animatedSticker(bytes: ByteArray, durMs: Long, progress: (String) -> Unit): ByteArray {
+        // 1º: repetir los cuadros tal cual, sin perder calidad.
+        WebpTools.loop(bytes, durMs)?.let { if (it.size <= MAX_BYTES) return it }
+        // 2º: si pesa mucho, se decodifican los cuadros y se vuelve a comprimir.
+        progress("Achicando el sticker")
+        val frames = WebpTools.decodeFrames(bytes)
+        val perFrame = frameMs(durMs)
+        val total = frames.sumOf { it.second }.coerceAtLeast(1)
+        val count = max(1, (durMs / perFrame).toInt())
+        // Cuadro que corresponde a cada instante, repitiendo la animación.
+        val starts = frames.runningFold(0) { acc, f -> acc + f.second }
+        val out = List(count) { i ->
+            val t = ((i.toLong() * perFrame) % total).toInt()
+            val idx = (starts.indexOfLast { it <= t }).coerceIn(0, frames.size - 1)
+            toSquare(frames[idx].first)
+        }
+        return encode(out, perFrame, progress)
+    }
+
+    fun toSquare(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val w = src.width.toFloat(); val h = src.height.toFloat()
+        val scale = min(SIZE / w, SIZE / h)
+        val dw = w * scale; val dh = h * scale
+        val left = (SIZE - dw) / 2; val top = (SIZE - dh) / 2
+        Canvas(out).drawBitmap(src, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        return out
+    }
+
+    /** Comprime probando calidades y salteando cuadros hasta que entre en 500 KB. */
+    private fun encode(frames: List<Bitmap>, frameMs: Int, progress: (String) -> Unit): ByteArray {
+        val tries = listOf(1 to 75, 1 to 55, 1 to 40, 2 to 55, 2 to 35, 3 to 35, 3 to 20, 4 to 15)
+        for ((n, t) in tries.withIndex()) {
+            val (skip, q) = t
+            if (n > 0) progress("Comprimiendo el sticker, intento ${n + 1}")
+            val sel = frames.filterIndexed { i, _ -> i % skip == 0 }.let { if (it.size < 2) listOf(it[0], it[0]) else it }
+            val b = AnimatedWebp.encode(sel, frameMs * skip, q)
+            if (b.size <= MAX_BYTES) return b
+        }
+        throw StickerException("El sticker quedó demasiado pesado. Probá con menos segundos.")
+    }
+}
