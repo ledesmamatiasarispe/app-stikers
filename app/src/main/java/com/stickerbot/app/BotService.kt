@@ -46,7 +46,7 @@ class BotService : Service() {
                     BotEngine.State.CONECTADO -> "Activo. Mandate un video o un sticker en tu chat contigo mismo."
                     BotEngine.State.CONECTANDO -> "Conectando…"
                     BotEngine.State.DESCONECTADO -> "Sin conexión. Reintentando…"
-                    BotEngine.State.SIN_VINCULAR -> "Falta vincular tu WhatsApp."
+                    BotEngine.State.SIN_VINCULAR -> "Esperando que escribas el código de vinculación en WhatsApp…"
                 }
                 nm.notify(ID, notification(text))
             }

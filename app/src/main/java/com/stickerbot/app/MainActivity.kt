@@ -82,6 +82,9 @@ class MainActivity : AppCompatActivity() {
             val digits = normalizePhone(phone.text.toString())
             if (digits.length < 8) { status.text = "Escribí tu número completo, con código de país."; return@primary }
             status.text = "Pidiendo el código…"
+            // El servicio en primer plano evita que el teléfono congele la app mientras estás en
+            // WhatsApp escribiendo el código (si se congela, la vinculación no termina).
+            BotService.start(this)
             lifecycleScope.launch {
                 try {
                     val code = withContext(Dispatchers.IO) { BotEngine.requestPairCode(digits) }
