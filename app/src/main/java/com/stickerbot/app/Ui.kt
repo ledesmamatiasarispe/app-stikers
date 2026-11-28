@@ -304,3 +304,109 @@ fun Activity.message(text: String, onClose: (() -> Unit)? = null) {
         .setOnDismissListener { onClose?.invoke() }.show()
 }
 
+
+// --- menú colorido ---
+
+/** Cabecera con degradé: emoji grande, título y subtítulo. */
+fun LinearLayout.colorHeader(emoji: String, titleText: String, subtitleText: String, from: Int, to: Int): View {
+    val ctx = context
+    val box = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(ctx.dp(20), ctx.dp(22), ctx.dp(20), ctx.dp(22))
+        background = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(from, to)
+        ).apply { cornerRadius = ctx.dp(28).toFloat() }
+    }
+    box.addView(TextView(ctx).apply { text = emoji; textSize = 44f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+        LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = ctx.dp(16) })
+    val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    texts.addView(TextView(ctx).apply {
+        text = titleText
+        setTextAppearance(M.style.TextAppearance_Material3_HeadlineMedium)
+        setTextColor(android.graphics.Color.WHITE)
+        setTypeface(typeface, Typeface.BOLD)
+        isAccessibilityHeading = true
+    })
+    texts.addView(TextView(ctx).apply {
+        text = subtitleText
+        setTextAppearance(M.style.TextAppearance_Material3_BodyLarge)
+        setTextColor(android.graphics.Color.WHITE)
+    })
+    box.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+    addView(box, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = ctx.dp(8) })
+    return box
+}
+
+/** Etiqueta de estado con color (texto blanco). TalkBack la lee cuando cambia. */
+fun LinearLayout.statusPill(): TextView = TextView(context).apply {
+    setTextAppearance(M.style.TextAppearance_Material3_TitleMedium)
+    setTextColor(android.graphics.Color.WHITE)
+    setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+}.also { addView(it, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = context.dp(14) }) }
+
+fun TextView.setPill(text: String, color: Int) {
+    this.text = text
+    background = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color); cornerRadius = context.dp(50).toFloat()
+    }
+}
+
+/** Tarjeta de menú de color lleno: emoji en un círculo claro, título y explicación en blanco. */
+fun LinearLayout.colorCard(emoji: String, titleText: String, detail: String?, color: Int, onClick: () -> Unit): MaterialCardView {
+    val ctx = context
+    val card = MaterialCardView(ctx).apply {
+        radius = ctx.dp(24).toFloat()
+        cardElevation = ctx.dp(3).toFloat()
+        strokeWidth = 0
+        setCardBackgroundColor(color)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+        contentDescription = listOfNotNull(titleText, detail).joinToString(". ")
+    }
+    val row = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(ctx.dp(16), ctx.dp(18), ctx.dp(16), ctx.dp(18))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+    row.addView(TextView(ctx).apply {
+        text = emoji; textSize = 30f; gravity = Gravity.CENTER
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(0x33FFFFFF)
+        }
+    }, LinearLayout.LayoutParams(ctx.dp(64), ctx.dp(64)).apply { marginEnd = ctx.dp(16) })
+    val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    texts.addView(TextView(ctx).apply {
+        text = titleText
+        setTextAppearance(M.style.TextAppearance_Material3_TitleLarge)
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(android.graphics.Color.WHITE)
+    })
+    if (detail != null) texts.addView(TextView(ctx).apply {
+        text = detail
+        setTextAppearance(M.style.TextAppearance_Material3_BodyMedium)
+        setTextColor(0xF2FFFFFF.toInt())
+    })
+    row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+    row.addView(TextView(ctx).apply { text = "›"; textSize = 34f; setTextColor(android.graphics.Color.WHITE) },
+        LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = ctx.dp(8) })
+    card.addView(row)
+    addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = ctx.dp(12) })
+    return card
+}
+
+object Palette {
+    const val VERDE = 0xFF17784A.toInt()
+    const val VIOLETA = 0xFF6A3FB5.toInt()
+    const val AZUL = 0xFF1565C0.toInt()
+    const val NARANJA = 0xFFB93C0B.toInt()
+    const val GRIS = 0xFF455A64.toInt()
+    const val ROJO = 0xFFB3261E.toInt()
+    const val AMBAR = 0xFF8A5A00.toInt()
+    const val CABECERA_1 = 0xFF0F6E46.toInt()
+    const val CABECERA_2 = 0xFF5B2FA8.toInt()
+}

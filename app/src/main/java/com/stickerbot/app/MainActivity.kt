@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 BotEngine.state.collect { st ->
-                    statusView?.text = statusText(st)
+                    if (screen == Screen.MENU) paintStatus(st) else statusView?.text = statusText(st)
                     // Si se desvinculó, el menú cambia (vuelve a ofrecer «Vincular»).
                     if (screen == Screen.MENU && st == BotEngine.State.SIN_VINCULAR && menuShowsLinked == true) show(Screen.MENU)
                 }
@@ -96,26 +96,39 @@ class MainActivity : AppCompatActivity() {
     private fun menu() {
         val linked = BotEngine.isLinked
         menuShowsLinked = linked
-        page.title("Bot de Stickers")
-        statusView = page.live(statusText(BotEngine.state.value))
+        page.colorHeader("🔊", "Bot de Stickers", "Stickers con sonido para WhatsApp", Palette.CABECERA_1, Palette.CABECERA_2)
+        statusView = page.statusPill()
+        paintStatus(BotEngine.state.value)
 
         if (!linked) {
-            page.choiceCard("🔗", "Vincular mi WhatsApp", "Lo primero: conectá la app a tu WhatsApp con un código.") { show(Screen.VINCULAR) }
+            page.colorCard("🔗", "Vincular mi WhatsApp", "Lo primero: conectá la app a tu WhatsApp con un código.", Palette.VERDE) { show(Screen.VINCULAR) }
         } else {
             val on = Prefs.botOn(this)
-            page.choiceCard("🤖", if (on) "Apagar el bot" else "Activar el bot",
-                if (on) "Ahora está activo y responde en tu chat contigo mismo." else "Ahora está apagado.") {
+            page.colorCard("🤖", if (on) "Apagar el bot" else "Activar el bot",
+                if (on) "Ahora está activo y responde en tu chat contigo mismo." else "Ahora está apagado.",
+                if (on) Palette.VERDE else Palette.ROJO) {
                 if (Prefs.botOn(this)) BotService.stop(this) else startBotAsking()
                 show(Screen.MENU, announce = if (Prefs.botOn(this)) "Bot activado" else "Bot apagado")
             }
         }
-        page.choiceCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.") {
+        page.colorCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.", Palette.VIOLETA) {
             startActivity(Intent(this, EditorActivity::class.java))
         }
-        page.choiceCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.") { show(Screen.AYUDA) }
-        page.choiceCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.") { checkUpdates() }
+        page.colorCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.", Palette.AZUL) { show(Screen.AYUDA) }
+        page.colorCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.", Palette.NARANJA) { checkUpdates() }
         updateStatus = page.live()
-        page.choiceCard("⚙️", "Ajustes", "Batería, permisos y desvincular.") { show(Screen.AJUSTES) }
+        page.colorCard("⚙️", "Ajustes", "Batería, permisos y desvincular.", Palette.GRIS) { show(Screen.AJUSTES) }
+    }
+
+    /** Estado con color: verde conectado, ámbar conectando, rojo sin conexión o sin vincular. */
+    private fun paintStatus(st: BotEngine.State) {
+        val color = when (st) {
+            BotEngine.State.CONECTADO -> Palette.VERDE
+            BotEngine.State.CONECTANDO -> Palette.AMBAR
+            BotEngine.State.DESCONECTADO -> if (Prefs.botOn(this)) Palette.ROJO else Palette.GRIS
+            BotEngine.State.SIN_VINCULAR -> Palette.ROJO
+        }
+        statusView?.setPill(statusText(st), color)
     }
 
     private var updateStatus: TextView? = null
