@@ -27,6 +27,9 @@ import kotlinx.coroutines.withContext
  * Pantalla principal: un menú de inicio siempre igual, con tarjetas grandes.
  * Cada opción abre su pantalla; el botón atrás vuelve al menú.
  */
+/** Página de donaciones (Cafecito). Vacía = la tarjeta no se muestra. */
+const val DONATION_URL = ""
+
 class MainActivity : AppCompatActivity() {
     private enum class Screen { MENU, VINCULAR, AYUDA, AJUSTES }
 
@@ -119,6 +122,11 @@ class MainActivity : AppCompatActivity() {
         page.colorCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.", Palette.NARANJA) { checkUpdates() }
         updateStatus = page.live()
         page.colorCard("⚙️", "Ajustes", "Batería, permisos y desvincular.", Palette.GRIS) { beforeAction { show(Screen.AJUSTES) } }
+        if (DONATION_URL.isNotEmpty()) {
+            page.colorCard("☕", "Apoyar el proyecto", "Si te sirve la app, podés invitarme un cafecito. Es opcional.", Palette.ROSA) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DONATION_URL)))
+            }
+        }
     }
 
     /** Estado con color: verde conectado, ámbar conectando, rojo sin conexión o sin vincular. */
