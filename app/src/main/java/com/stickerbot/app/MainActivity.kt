@@ -11,24 +11,28 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
-import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.google.android.material.R as M
 
+/**
+ * Pantalla principal: un menú de inicio siempre igual, con tarjetas grandes.
+ * Cada opción abre su pantalla; el botón atrás vuelve al menú.
+ */
 class MainActivity : AppCompatActivity() {
+    private enum class Screen { MENU, VINCULAR, AYUDA, AJUSTES }
+
     private lateinit var page: LinearLayout
-    private var shownLinked: Boolean? = null
+    private var screen = Screen.MENU
+    private var statusView: TextView? = null
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { startBot() }
 
@@ -36,21 +40,28 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         BotEngine.init(this)
         page = scrollPage()
-        supportActionBar?.setDisplayShowTitleEnabled(false) // el título ya está como encabezado en la página
+        supportActionBar?.setDisplayShowTitleEnabled(false)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (screen != Screen.MENU) show(Screen.MENU) else { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+            }
+        })
+        show(Screen.MENU)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(BotEngine.state, BotEngine.justLinked) { st, j -> st to j }.collect { (st, linkedNow) ->
-                    val linked = st != BotEngine.State.SIN_VINCULAR && BotEngine.isLinked
-                    if (linkedNow) {
+                launch {
+                    BotEngine.justLinked.collect { linked ->
+                        if (!linked) return@collect
                         BotEngine.justLinked.value = false
-                        showHome(announce = "Listo, tu WhatsApp quedó vinculado.")
                         Prefs.botOn(this@MainActivity, true)
+                        show(Screen.MENU, announce = "Listo, tu WhatsApp quedó vinculado. El bot está activo.")
                         startBotAsking()
-                    } else if (linked != shownLinked) {
-                        if (linked) showHome() else showSetup()
-                    } else {
-                        statusView?.text = statusText(st)
                     }
+                }
+                BotEngine.state.collect { st ->
+                    statusView?.text = statusText(st)
+                    // Si se desvinculó, el menú cambia (vuelve a ofrecer «Vincular»).
+                    if (screen == Screen.MENU && st == BotEngine.State.SIN_VINCULAR && menuShowsLinked == true) show(Screen.MENU)
                 }
             }
         }
@@ -58,18 +69,83 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (shownLinked == true) refreshButtons()
+        if (screen == Screen.MENU || screen == Screen.AJUSTES) show(screen)
         lifecycleScope.launch(Dispatchers.IO) { try { Updater.checkAndInstall(this@MainActivity) } catch (_: Exception) {} }
     }
 
-    // ---------- Primera vez: vincular ----------
-
-    private fun showSetup() {
-        shownLinked = false
+    private fun show(s: Screen, announce: String? = null) {
+        screen = s
         statusView = null
         page.removeAllViews()
+        supportActionBar?.setDisplayHomeAsUpEnabled(s != Screen.MENU)
+        when (s) {
+            Screen.MENU -> menu()
+            Screen.VINCULAR -> setup()
+            Screen.AYUDA -> help()
+            Screen.AJUSTES -> settings()
+        }
+        announce?.let { page.announceForAccessibility(it) }
+    }
+
+    override fun onSupportNavigateUp(): Boolean { show(Screen.MENU); return true }
+
+    // ---------- Menú de inicio ----------
+
+    private var menuShowsLinked: Boolean? = null
+
+    private fun menu() {
+        val linked = BotEngine.isLinked
+        menuShowsLinked = linked
         page.title("Bot de Stickers")
-        page.body("Esta app hace stickers con sonido para WhatsApp. Se conecta a tu WhatsApp como un dispositivo vinculado, igual que WhatsApp Web.")
+        statusView = page.live(statusText(BotEngine.state.value))
+
+        if (!linked) {
+            page.choiceCard("🔗", "Vincular mi WhatsApp", "Lo primero: conectá la app a tu WhatsApp con un código.") { show(Screen.VINCULAR) }
+        } else {
+            val on = Prefs.botOn(this)
+            page.choiceCard("🤖", if (on) "Apagar el bot" else "Activar el bot",
+                if (on) "Ahora está activo y responde en tu chat contigo mismo." else "Ahora está apagado.") {
+                if (Prefs.botOn(this)) BotService.stop(this) else startBotAsking()
+                show(Screen.MENU, announce = if (Prefs.botOn(this)) "Bot activado" else "Bot apagado")
+            }
+        }
+        page.choiceCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.") {
+            startActivity(Intent(this, EditorActivity::class.java))
+        }
+        page.choiceCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.") { show(Screen.AYUDA) }
+        page.choiceCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.") { checkUpdates() }
+        updateStatus = page.live()
+        page.choiceCard("⚙️", "Ajustes", "Batería, permisos y desvincular.") { show(Screen.AJUSTES) }
+    }
+
+    private var updateStatus: TextView? = null
+
+    private fun checkUpdates() {
+        val st = updateStatus
+        st?.text = "Buscando actualizaciones…"
+        lifecycleScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try { Updater.checkAndInstall(this@MainActivity, force = true) } catch (e: Exception) { "No pude actualizar: ${e.message}" }
+            } ?: ""
+            st?.text = msg
+            if (msg.contains("falta el permiso")) {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            }
+        }
+    }
+
+    private fun statusText(st: BotEngine.State) = "Estado: " + when (st) {
+        BotEngine.State.CONECTADO -> "conectado a WhatsApp."
+        BotEngine.State.CONECTANDO -> "conectando…"
+        BotEngine.State.DESCONECTADO -> if (Prefs.botOn(this)) "sin conexión, reintentando." else "bot apagado."
+        BotEngine.State.SIN_VINCULAR -> "falta vincular tu WhatsApp."
+    }
+
+    // ---------- Vincular ----------
+
+    private fun setup() {
+        page.title("Vincular mi WhatsApp")
+        page.body("La app se conecta a tu WhatsApp como un dispositivo vinculado, igual que WhatsApp Web.")
         page.tip("🔒", "Solo usa tu chat contigo mismo. No puede leer ni escribir en ningún otro chat.")
         page.tip("⚠️", "WhatsApp no aprueba las apps que no son oficiales. Usala con moderación: unos stickers de vez en cuando.")
         page.subtitle("Paso 1: tu número")
@@ -134,76 +210,61 @@ class MainActivity : AppCompatActivity() {
         return d
     }
 
-    // ---------- Ya vinculado ----------
+    // ---------- Ayuda ----------
 
-    private var statusView: TextView? = null
-    private var toggle: MaterialButton? = null
-    private var batteryButton: MaterialButton? = null
-    private var updateButton: MaterialButton? = null
-
-    private fun statusText(st: BotEngine.State) = "Estado: " + when (st) {
-        BotEngine.State.CONECTADO -> "conectado a WhatsApp."
-        BotEngine.State.CONECTANDO -> "conectando…"
-        BotEngine.State.DESCONECTADO -> if (Prefs.botOn(this)) "sin conexión, reintentando." else "bot apagado."
-        BotEngine.State.SIN_VINCULAR -> "falta vincular."
+    private fun help() {
+        page.title("Cómo se usa")
+        page.subtitle("El bot")
+        page.body("1. En WhatsApp, abrí el chat contigo mismo: el que tiene tu nombre y dice «Tú».")
+        page.body("2. Mandá un video, un link de TikTok o un sticker.")
+        page.body("3. El bot te pregunta qué sonido ponerle, con opciones numeradas. Respondé con el número.")
+        page.body("4. Te llega el sticker con sonido. Guardalo en favoritos o reenvialo.")
+        page.body("Escribí «hola» en ese chat para ver la ayuda, o «cancelar» para empezar de nuevo.", muted = true)
+        page.subtitle("El editor")
+        page.body("Elegí un video, marcá la parte con la barra de dos topes o con los botones menos y más, elegí el sonido y tocá «Mandar a mi chat de WhatsApp».")
+        page.body("También podés compartir un video desde la galería u otra app y elegir «Hacer sticker con sonido».", muted = true)
     }
 
-    private fun showHome(announce: String? = null) {
-        shownLinked = true
-        page.removeAllViews()
-        page.title("Bot de Stickers")
-        page.body("Vinculado al número +${BotEngine.ownNumber}.", muted = true)
-        statusView = page.live(statusText(BotEngine.state.value))
-        toggle = page.primary("") { if (Prefs.botOn(this)) { BotService.stop(this); refreshButtons() } else startBotAsking() }
-        page.secondary("Crear un sticker con el editor") { startActivity(Intent(this, EditorActivity::class.java)) }
+    // ---------- Ajustes ----------
 
-        page.subtitle("Cómo usar el bot")
-        page.body("En WhatsApp, abrí el chat contigo mismo (el que tiene tu nombre y dice «Tú»).")
-        page.body("Mandá un video, un link de TikTok o un sticker. El bot te pregunta qué sonido ponerle con opciones numeradas, y vos respondés con el número.")
-        page.body("Escribí «hola» en ese chat para ver la ayuda, o «cancelar» para empezar de nuevo.")
+    private fun settings() {
+        page.title("Ajustes")
+        if (BotEngine.isLinked) page.body("Vinculado al número +${BotEngine.ownNumber}.", muted = true)
 
-        page.subtitle("Ajustes")
-        batteryButton = page.secondary("Permitir que funcione siempre") {
-            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-        }
-        page.body("Sin este permiso, el teléfono puede cortar el bot cuando no lo usás.", muted = true).also { it.tag = "batteryHint" }
-        updateButton = page.secondary("Permitir actualizaciones automáticas") {
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-        }
-        page.body("La app se actualiza sola desde internet. Para eso, Android pide que le des permiso para instalar apps.", muted = true).also { it.tag = "updateHint" }
-        val updateStatus = page.live()
-        page.secondary("Buscar actualizaciones ahora") {
-            updateStatus.text = "Buscando…"
-            lifecycleScope.launch {
-                updateStatus.text = withContext(Dispatchers.IO) {
-                    try { Updater.checkAndInstall(this@MainActivity, force = true) } catch (e: Exception) { "No pude actualizar: ${e.message}" }
-                } ?: ""
-            }
-        }
-        page.body("Versión ${Updater.currentVersionName(this)}.", muted = true)
-        page.secondary("Desvincular mi WhatsApp") {
-            confirm("¿Desvincular tu WhatsApp de esta app?", "Desvincular") {
-                BotService.stop(this)
-                lifecycleScope.launch { withContext(Dispatchers.IO) { BotEngine.logout() } }
-            }
-        }
-        refreshButtons()
-        if (Prefs.botOn(this)) startBot()
-        announce?.let { page.announceForAccessibility(it) }
-    }
-
-    private fun refreshButtons() {
-        val on = Prefs.botOn(this)
-        toggle?.text = if (on) "Apagar el bot" else "Activar el bot"
-        toggle?.contentDescription = if (on) "Apagar el bot. Ahora está activo." else "Activar el bot. Ahora está apagado."
         val ignoring = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
-        batteryButton?.visibility = if (ignoring) View.GONE else View.VISIBLE
-        page.findViewWithTag<View>("batteryHint")?.visibility = if (ignoring) View.GONE else View.VISIBLE
-        statusView?.text = statusText(BotEngine.state.value)
-        val canUpdate = Updater.canInstall(this)
-        updateButton?.visibility = if (canUpdate) View.GONE else View.VISIBLE
-        page.findViewWithTag<View>("updateHint")?.visibility = if (canUpdate) View.GONE else View.VISIBLE
+        page.subtitle("Batería")
+        if (ignoring) page.body("Listo: el teléfono no corta el bot para ahorrar batería.")
+        else {
+            page.body("Sin este permiso, el teléfono puede cortar el bot cuando no lo usás.")
+            page.secondary("Permitir que funcione siempre") {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+        }
+
+        page.subtitle("Actualizaciones")
+        if (Updater.canInstall(this)) page.body("Listo: la app se actualiza sola.")
+        else {
+            page.body("Para actualizarse sola, Android pide que le des permiso para instalar apps.")
+            page.secondary("Permitir actualizaciones automáticas") {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            }
+        }
+
+        if (BotEngine.isLinked) {
+            page.subtitle("Cuenta")
+            page.secondary("Desvincular mi WhatsApp") {
+                confirm("¿Desvincular tu WhatsApp de esta app?", "Desvincular") {
+                    BotService.stop(this)
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { BotEngine.logout() }
+                        show(Screen.MENU, announce = "Tu WhatsApp quedó desvinculado.")
+                    }
+                }
+            }
+        }
     }
+
+    // ---------- Bot ----------
 
     private fun startBotAsking() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -213,6 +274,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBot() {
         BotService.start(this)
-        refreshButtons()
+        if (screen == Screen.MENU) show(Screen.MENU)
     }
 }
