@@ -21,6 +21,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.RangeSlider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -274,7 +275,17 @@ class EditorActivity : AppCompatActivity() {
 
         // Enviar
         editorBox.space(8)
-        editorBox.primary("Mandar a mi chat de WhatsApp") { send() }
+        sendButton = editorBox.primary(SEND_TEXT) { send() }
+        // Barra de progreso y estado del envío, justo debajo del botón (así se ve y se escucha qué está pasando).
+        sendProgress = LinearProgressIndicator(this).apply {
+            max = 100
+            trackCornerRadius = dp(4)
+            trackThickness = dp(8)
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO // el texto de abajo ya lo cuenta
+        }
+        editorBox.addView(sendProgress, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        sendStatus = editorBox.live()
         setRange(startMs, lengthMs, from = "inicio")
         refreshSound()
     }
@@ -416,16 +427,57 @@ class EditorActivity : AppCompatActivity() {
 
     // ---------- Enviar ----------
 
+    private var sendButton: MaterialButton? = null
+    private var sendProgress: LinearProgressIndicator? = null
+    private var sendStatus: TextView? = null
+    private var sending = false
+    private val SEND_TEXT = "Mandar a mi chat de WhatsApp"
+
+    /** Muestra en qué etapa va el envío: texto (que TalkBack lee) y barra con el porcentaje aproximado. */
+    private fun showProgress(msg: String, percent: Int?) {
+        sendStatus?.text = msg
+        sendProgress?.let { bar ->
+            bar.visibility = View.VISIBLE
+            if (percent == null) bar.isIndeterminate = true
+            else { if (bar.isIndeterminate) bar.isIndeterminate = false; bar.setProgressCompat(percent, true) }
+        }
+    }
+
+    /** Porcentaje aproximado según el mensaje de cada etapa de StickerMaker. */
+    private fun percentFor(msg: String): Int? {
+        Regex("cuadro (\\d+) de (\\d+)").find(msg)?.let { m ->
+            val (i, n) = m.destructured
+            return 15 + 45 * i.toInt() / maxOf(1, n.toInt())
+        }
+        Regex("intento (\\d+)").find(msg)?.let { return minOf(80, 60 + 4 * it.groupValues[1].toInt()) }
+        return when {
+            msg.startsWith("Preparando el sonido") -> 5
+            msg.startsWith("Preparando la imagen") -> 12
+            msg.startsWith("Achicando") -> 40
+            msg.startsWith("Preparando el audio") -> 82
+            else -> null
+        }
+    }
+
+    private fun setSending(on: Boolean) {
+        sending = on
+        sendButton?.isEnabled = !on
+        sendButton?.text = if (on) "Mandando…" else SEND_TEXT
+    }
+
     private fun send() {
+        if (sending) return // ya se está mandando: no hacer nada si se toca de nuevo
         val v = visual ?: return
-        if (!BotEngine.isLinked) { status.text = "Primero vinculá tu WhatsApp en la pantalla principal."; return }
-        if (useOtherSound && otherSound == null) { status.text = "Elegí primero el sonido."; return }
+        val testBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (!BotEngine.isLinked && !testBuild) { sendStatus?.text = "Primero vinculá tu WhatsApp en la pantalla principal."; return }
+        if (useOtherSound && otherSound == null) { sendStatus?.text = "Elegí primero el sonido."; return }
         stopPreview()
-        status.text = "Armando el sticker…"
+        setSending(true)
+        showProgress("Armando el sticker…", 0)
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val progress: (String) -> Unit = { msg -> runOnUiThread { status.text = msg } }
+                    val progress: (String) -> Unit = { msg -> runOnUiThread { showProgress(msg, percentFor(msg)) } }
                     val st = if (useOtherSound) {
                         val repeat = otherSoundMs - soundStartMs < lengthMs
                         if (kind == Kind.VIDEO) StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat,
@@ -434,13 +486,17 @@ class EditorActivity : AppCompatActivity() {
                     } else {
                         StickerMaker.make(v, null, work, startMs, lengthMs, progress = progress)
                     }
-                    runOnUiThread { status.text = "Mandando a WhatsApp…" }
+                    runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
                     BotEngine.sendSticker(st)
                 }
                 if (fromProcess) BotEngine.finishProcessInApp()
-                status.text = "Listo. El sticker está en tu chat contigo mismo de WhatsApp."
+                showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)
             } catch (e: Exception) {
-                status.text = e.message ?: "No pude mandar el sticker."
+                sendProgress?.visibility = View.GONE
+                val msg = e.message ?: "No pude mandar el sticker."
+                sendStatus?.text = if (msg.contains("de nuevo")) msg else "$msg Podés probar de nuevo."
+            } finally {
+                setSending(false)
             }
         }
     }
