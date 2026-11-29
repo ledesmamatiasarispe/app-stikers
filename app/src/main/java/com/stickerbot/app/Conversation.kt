@@ -12,8 +12,9 @@ import kotlin.math.roundToLong
  * qué recibió + pregunta + opciones numeradas (una por línea) + "O escribí cancelar."
  *
  *   1. Video / link de TikTok / sticker → ¿Qué sonido le pongo?
- *   2. Según cuánto dura el sonido: corto → una vez / repetido;
- *      largo → primeros 5 s / desde qué segundo (+ cuántos segundos) / varios stickers seguidos.
+ *   2. El sticker dura, por defecto, lo que dura el video (hasta 1 minuto). Según el sonido:
+ *      corto → una vez / repetido hasta completar el video;
+ *      largo → lo que dura el video / todo el audio / desde qué segundo (+ cuántos segundos) / varios stickers seguidos.
  *   3. Tras un sticker de sonido largo: ajustes "desde 8" / "dura 3".
  */
 class Conversation(private val io: IO, private val workRoot: File, private val processDir: File) {
@@ -36,6 +37,8 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
     private class Session(val work: File, val kind: String) {
         lateinit var visual: File
         var visualHasSound = false
+        var visualMs = 0L // duración del video principal (0 si es sticker)
+        var part = MAX // cuánto dura cada sticker al cortar un sonido largo
         var step = ""
         var options: List<Opt> = emptyList()
         var sound: Sound? = null
@@ -54,8 +57,9 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
         const val MAX_MANY = 10
         const val MAX_EXTRAS = 12
         const val SESSION_MS = 15 * 60 * 1000L
-        private const val SHORT = MAX - 400
-        private const val LONG = MAX + 400
+        private const val MARGIN = 400L
+        /** Sticker con un sonido corto: «repetido» lo lleva hasta acá. */
+        private const val STICKER_REPEAT = 5000L
         private const val CANCEL_HINT = "O escribí cancelar."
 
         val HELP = listOf(
@@ -66,7 +70,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             "Después te pregunto qué sonido ponerle y cómo usarlo. Respondé siempre con el número de la opción.",
             "Atajo: cuando te pida un sonido, podés mandarme directamente el audio o la nota de voz.",
             "Si mandás varios videos, stickers o audios seguidos, el primero es el principal y los demás quedan juntos para combinarlos en el editor de la app.",
-            "Cada sticker dura como máximo 5 segundos.",
+            "Cada sticker dura lo que el video, hasta 1 minuto como máximo.",
             "Escribí cancelar para empezar de nuevo.",
         ).joinToString("\n")
 
@@ -124,7 +128,9 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             return "$min ${if (min == 1) "minuto" else "minutos"}${if (s > 0) " y $s segundos" else ""}"
         }
 
-        fun countParts(ms: Long) = max(1, (ms / MAX).toInt() + if (ms % MAX >= 1000) 1 else 0)
+        fun countParts(ms: Long, part: Long = MAX) = max(1, (ms / part).toInt() + if (ms % part >= 1000) 1 else 0)
+        private val MAX_SEC = (MAX / 1000).toInt()
+        private val TOO_LONG = "Tiene que ser un número del 1 al $MAX_SEC. ${fmt(MAX).replaceFirstChar { it.uppercase() }} es el máximo." 
 
         private fun menu(intro: String, question: String, options: List<Opt>) =
             (listOf(intro, question) + options.mapIndexed { i, o -> "${i + 1}. ${o.label}" } + CANCEL_HINT).joinToString("\n")
@@ -230,6 +236,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             try {
                 fetchVideo(m, link, ns.visual)
                 ns.visualHasSound = audible(ns.visual)
+                ns.visualMs = StickerMaker.videoDurationMs(ns.visual)
             } catch (e: Exception) {
                 io.log("Error: ${e.message}")
                 end()
@@ -284,11 +291,13 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             }
             "corto" -> when (pick(ss.options)) {
                 null -> wrong(ss.options.size)
-                else -> build(ss, repeat = pick(ss.options) == "repetir")
+                "repetir" -> build(ss, repeat = true, length = repeatTarget(ss))
+                else -> build(ss)
             }
             "largo" -> when (pick(ss.options)) {
                 null -> wrong(ss.options.size)
-                "primeros" -> build(ss, start = 0, length = MAX, adjustable = true)
+                "primeros" -> build(ss, start = 0, length = ss.part, adjustable = true)
+                "todo" -> build(ss, start = 0, length = MAX, adjustable = true)
                 "desde" -> { ss.step = "desde"; io.reply("¿Desde qué segundo empiezo? Escribí el segundo, por ejemplo 12, o minuto y segundos, por ejemplo 1:05.\n$CANCEL_HINT") }
                 else -> buildMany(ss)
             }
@@ -303,7 +312,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             }
             "dura" -> {
                 val v = parseSeconds(m.text) ?: return
-                if (v < 500 || v > MAX) { io.reply("Tiene que ser un número del 1 al 5. 5 segundos es el máximo."); return }
+                if (v < 500 || v > MAX) { io.reply(TOO_LONG); return }
                 build(ss, start = ss.cutStart, length = v, adjustable = true)
             }
             "ajustar" -> {
@@ -312,7 +321,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
                 val length = b ?: ss.cutLength
                 val snd = ss.sound!!
                 if (a != null && start >= snd.ms - 500) { io.reply("El sonido dura ${fmt(snd.ms)}, así que no puedo empezar ahí. Escribí un número más chico."); return }
-                if (length < 500 || length > MAX) { io.reply("Tiene que durar del 1 al 5. 5 segundos es el máximo."); return }
+                if (length < 500 || length > MAX) { io.reply(TOO_LONG); return }
                 build(ss, start = start, length = length, adjustable = true)
             }
         }
@@ -357,26 +366,45 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
         io.reply(menu("Recibí $what.", "¿Qué sonido le pongo?", soundOptions(ss)))
     }
 
+    /** Lo que dura el sticker por defecto: el video principal (hasta 1 minuto), o el máximo si es un sticker. */
+    private fun target(ss: Session) = if (ss.kind == "video" && ss.visualMs > 0) min(MAX, ss.visualMs) else MAX
+
+    /** Hasta dónde se repite un sonido corto: lo que dura el video, o 5 segundos en un sticker. */
+    private fun repeatTarget(ss: Session) = if (ss.kind == "video" && ss.visualMs > 0) target(ss) else STICKER_REPEAT
+
     private fun useSound(ss: Session, snd: Sound) {
         ss.sound = snd
         ss.cutStart = 0; ss.cutLength = MAX
         snapshot(ss)
         val name = when { snd.own -> "El sonido del video"; snd.fromVideo -> "El sonido de ese video"; else -> "El audio" }
+        // Con su propio sonido, el sticker es el video entero (hasta 1 minuto).
+        val goal = if (snd.own) MAX else target(ss)
+        val onVideo = ss.kind == "video" && !snd.own
+        ss.part = goal
         when {
-            snd.ms in 1 until SHORT -> {
+            !snd.own && snd.ms in 1 until repeatTarget(ss) - MARGIN -> {
                 ss.step = "corto"
-                ss.options = listOf(Opt("unavez", "Que suene una vez"), Opt("repetir", "Que se repita hasta completar 5 segundos"))
-                io.reply(menu("$name dura ${fmt(snd.ms)}.", "¿Cómo lo uso?", ss.options))
+                val until = if (onVideo) "Que se repita hasta completar el video (${fmt(goal)})" else "Que se repita hasta completar ${fmt(STICKER_REPEAT)}"
+                ss.options = listOf(Opt("unavez", "Que suene una vez"), Opt("repetir", until))
+                io.reply(menu("$name dura ${fmt(snd.ms)}${if (onVideo) " y el video ${fmt(goal)}" else ""}.", "¿Cómo lo uso?", ss.options))
             }
-            snd.ms > LONG -> {
+            snd.ms > goal + MARGIN -> {
                 ss.step = "largo"
-                val parts = countParts(snd.ms)
-                val many = if (parts > MAX_MANY) "Varios stickers seguidos (salen $MAX_MANY, con los primeros ${MAX_MANY * 5} segundos)"
-                           else "Varios stickers seguidos (salen $parts)"
-                ss.options = listOf(Opt("primeros", "Los primeros 5 segundos"), Opt("desde", "Elijo desde qué segundo"), Opt("varios", many))
-                io.reply(menu("$name dura ${fmt(snd.ms)} y cada sticker dura como máximo 5.", "¿Qué parte uso?", ss.options))
+                ss.options = buildList {
+                    add(Opt("primeros", if (onVideo) "Lo que dura el video: los primeros ${fmt(goal)}" else "${if (goal == MAX) "El primer minuto" else "Los primeros ${fmt(goal)}"}"))
+                    if (onVideo && snd.ms <= MAX + MARGIN) add(Opt("todo", "Todo el audio (${fmt(snd.ms)}); el video se repite"))
+                    add(Opt("desde", "Elijo desde qué segundo"))
+                    if (snd.ms > MAX + MARGIN) {
+                        val parts = countParts(snd.ms, goal)
+                        add(Opt("varios", if (parts > MAX_MANY) "Varios stickers seguidos (salen $MAX_MANY, con los primeros ${fmt(MAX_MANY * goal)})"
+                                          else "Varios stickers seguidos (salen $parts)"))
+                    }
+                }
+                val intro = if (onVideo) "$name dura ${fmt(snd.ms)} y el video ${fmt(goal)}."
+                            else "$name dura ${fmt(snd.ms)} y cada sticker dura como máximo ${fmt(MAX)}."
+                io.reply(menu(intro, "¿Qué parte uso?", ss.options))
             }
-            else -> build(ss)
+            else -> build(ss, length = goal)
         }
     }
 
@@ -406,12 +434,13 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
     }
 
     private fun buildMany(ss: Session) {
-        val total = min(MAX_MANY, countParts(ss.sound!!.ms))
+        val part = ss.part
+        val total = min(MAX_MANY, countParts(ss.sound!!.ms, part))
         io.reply("Hago $total stickers. Te los mando en orden.")
         ss.made = true
         val skipped = ArrayList<Int>()
         for (i in 0 until total) {
-            try { io.sendSticker(StickerMaker.make(ss.visual, ss.sound!!.file, ss.work, i * MAX, MAX)) }
+            try { io.sendSticker(StickerMaker.make(ss.visual, ss.sound!!.file, ss.work, i * part, part)) }
             catch (e: Exception) { io.log("Error en la parte ${i + 1}: ${e.message}"); skipped.add(i + 1) }
         }
         val ok = total - skipped.size

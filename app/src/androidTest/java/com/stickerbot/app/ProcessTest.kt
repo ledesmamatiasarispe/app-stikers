@@ -38,7 +38,7 @@ class ProcessTest {
         var p = ProcessStore.load(dir); assertNotNull(p); assertTrue(p!!.active); assertEquals("video", p.kind)
         say("texto", "2")
         say("audio", "largo.m4a")         // audio de 15 s → pregunta qué parte
-        say("texto", "2"); say("texto", "7"); say("texto", "3")
+        say("texto", "3"); say("texto", "7"); say("texto", "3") // 3 = elijo desde qué segundo
         assertEquals(1, stickers)
         p = ProcessStore.load(dir)!!
         Log.i("ProcessTest", "Proceso: ${p.summary}")
@@ -63,7 +63,7 @@ class ProcessTest {
             if (c.wants(m)) c.handle(m)
         }
         say("video", "video.mp4"); say("texto", "2"); say("audio", "largo.m4a")
-        say("texto", "2"); say("texto", "7"); say("texto", "3")
+        say("texto", "3"); say("texto", "7"); say("texto", "3") // 3 = elijo desde qué segundo
         assertEquals(7000, ProcessStore.load(dir)!!.start)
     }
 
@@ -89,7 +89,9 @@ class ProcessTest {
         assertTrue(p.extras.all { it.second.exists() })
         assertTrue(p.summary.contains("3 cosas más"))
         assertEquals(0, stickers)
-        say("texto", "1")                  // los primeros 5 segundos → sale el sticker
+        assertTrue(replies.any { it.contains("1. Lo que dura el video: los primeros 6 segundos") })
+        assertTrue(replies.any { it.contains("2. Todo el audio (15,1 segundos); el video se repite") })
+        say("texto", "1")                  // lo que dura el video → sale el sticker
         assertEquals(1, stickers)
         assertEquals(3, ProcessStore.load(dir)!!.extras.size)
         say("video", "video.mp4")          // ya salió el sticker: proceso nuevo

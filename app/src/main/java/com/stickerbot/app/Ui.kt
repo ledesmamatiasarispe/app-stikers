@@ -228,8 +228,13 @@ class Stepper(
     private val lessText: String, private val moreText: String,
     private val format: (Long) -> String,
     var value: Long, var min: Long, var max: Long, private val step: Long,
+    /** Si no es 0, agrega una fila con − y + de este paso (por ejemplo 5 segundos), para recorrer rápido. */
+    private val bigStep: Long = 0,
     private val onChange: (Long) -> Unit,
 ) {
+    private var bigLess: MaterialButton? = null
+    private var bigMore: MaterialButton? = null
+
     private val valueView: TextView
     private val less: MaterialButton
     private val more: MaterialButton
@@ -258,6 +263,16 @@ class Stepper(
         row.addView(valueView, LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(more, LinearLayout.LayoutParams(ctx.dp(80), WRAP))
         parent.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        if (bigStep > 0) {
+            val big = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val n = secondsText(bigStep)
+            val short = (bigStep / 1000).toString()
+            bigLess = ctx.secondaryButton("−$short s") { set(value - bigStep) }.apply { contentDescription = "$n menos" }
+            bigMore = ctx.secondaryButton("+$short s") { set(value + bigStep) }.apply { contentDescription = "$n más" }
+            big.addView(bigLess, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = ctx.dp(8) })
+            big.addView(bigMore, LinearLayout.LayoutParams(0, WRAP, 1f))
+            parent.addView(big, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
         refresh()
     }
 
@@ -273,6 +288,10 @@ class Stepper(
         valueView.contentDescription = "$label: ${format(value)}"
         less.isEnabled = value > min
         more.isEnabled = value < max
+        // Los botones grandes solo se ven si hay recorrido para usarlos.
+        val roomy = max - min > bigStep * 2
+        bigLess?.let { it.visibility = if (roomy) View.VISIBLE else View.GONE; it.isEnabled = value > min }
+        bigMore?.let { it.visibility = if (roomy) View.VISIBLE else View.GONE; it.isEnabled = value < max }
     }
 }
 

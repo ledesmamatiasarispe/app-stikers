@@ -31,7 +31,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Editor: elegís un video (o abrís el proceso actual del bot), marcás la parte (máximo 5 segundos)
+ * Editor: elegís un video (o abrís el proceso actual del bot), marcás la parte (máximo 1 minuto)
  * con la barra de dos topes o con los botones − y +, elegís el sonido y lo mandás a tu chat de WhatsApp.
  * También acepta stickers (los que el bot recibió en el chat): ahí se elige solo el sonido y la duración.
  */
@@ -84,7 +84,7 @@ class EditorActivity : AppCompatActivity() {
         fromProcess = intent?.getBooleanExtra(EXTRA_PROCESO, false) == true
         page.title(if (fromProcess) "Editar el proceso actual" else "Editor de stickers")
         page.body(if (fromProcess) "Esto es lo que estabas haciendo con el bot en el chat. Ajustalo y mandalo cuando quieras."
-                  else "Elegí un video, un GIF o una foto, ponele sonido (hasta 5 segundos) y mandalo a tu chat de WhatsApp como sticker.")
+                  else "Elegí un video, un GIF o una foto, ponele sonido (hasta 1 minuto) y mandalo a tu chat de WhatsApp como sticker.")
         if (!fromProcess) page.primary("Elegir un video, GIF o foto") {
             pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
         }
@@ -208,6 +208,9 @@ class EditorActivity : AppCompatActivity() {
                 soundStartMs = 0
                 useOtherSound = true
                 prepareSoundPlayer()
+                // GIF, foto o sticker: por defecto el sticker dura lo que el sonido (hasta 1 minuto).
+                // Un video ya tiene su duración: la de la parte elegida.
+                if (kind != Kind.VIDEO && visual != null) setRange(0, min(StickerMaker.MAX_MS, otherSoundMs), from = "duracion")
                 refreshSound()
                 status.text = "Sonido elegido: ${Conversation.fmt(otherSoundMs)}."
             } catch (e: Exception) {
@@ -264,14 +267,14 @@ class EditorActivity : AppCompatActivity() {
             editorBox.addView(slider, LinearLayout.LayoutParams(MATCH, dp(72)))
             // Alternativa con botones (más cómoda con TalkBack)
             startStepper = Stepper(editorBox, "Empieza en", "Empezar medio segundo antes", "Empezar medio segundo después",
-                { Conversation.fmt(it) }, startMs, 0, max(0, videoMs - 500), 500) { v -> setRange(v, lengthMs, from = "inicio") }
+                { Conversation.fmt(it) }, startMs, 0, max(0, videoMs - 500), 500, bigStep = 5000) { v -> setRange(v, lengthMs, from = "inicio") }
         } else {
             editorBox.subtitle("Duración")
             rangeText = editorBox.live()
         }
         val maxLen = if (kind == Kind.VIDEO) min(StickerMaker.MAX_MS, videoMs) else StickerMaker.MAX_MS
         lengthStepper = Stepper(editorBox, "Dura", "Medio segundo menos", "Medio segundo más",
-            { Conversation.fmt(it) }, lengthMs, 500, maxLen, 500) { v -> setRange(startMs, v, from = "duracion") }
+            { Conversation.fmt(it) }, lengthMs, 500, maxLen, 500, bigStep = 5000) { v -> setRange(startMs, v, from = "duracion") }
 
         // Sonido
         editorBox.subtitle("Sonido")
@@ -349,7 +352,7 @@ class EditorActivity : AppCompatActivity() {
             }
             box.addView(soundSlider, LinearLayout.LayoutParams(MATCH, dp(72)))
             soundStartStepper = Stepper(box, "El sonido empieza en", "Medio segundo antes", "Medio segundo después",
-                { Conversation.fmt(it) }, soundStartMs, 0, max(0, otherSoundMs - lengthMs), 500) { v -> setSoundStart(v) }
+                { Conversation.fmt(it) }, soundStartMs, 0, max(0, otherSoundMs - lengthMs), 500, bigStep = 5000) { v -> setSoundStart(v) }
             setSoundStart(soundStartMs)
         }
     }

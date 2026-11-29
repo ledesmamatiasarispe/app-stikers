@@ -22,7 +22,8 @@ class SoundSticker(val webp: File, val ogg: File, val seconds: Long, val wavefor
  */
 object StickerMaker {
     const val SIZE = 512
-    const val MAX_MS = 5000L
+    /** Probado en WhatsApp: el sonido suena hasta unos 5 minutos; se deja 1 minuto (decisión del usuario). */
+    const val MAX_MS = 60_000L
     private const val MAX_BYTES = 500 * 1024
 
     enum class Kind { ANIMATED_WEBP, GIF, IMAGE, VIDEO }
@@ -46,7 +47,7 @@ object StickerMaker {
 
     /**
      * visual: video, sticker o imagen. sound: archivo con el sonido, o null para usar el del propio video.
-     * startMs / lengthMs: qué parte del sonido usar. repeat: repetir un sonido corto hasta 5 s.
+     * startMs / lengthMs: qué parte del sonido usar. repeat: repetir un sonido corto hasta completar lengthMs.
      */
     fun make(visual: File, sound: File?, work: File, startMs: Long = 0, lengthMs: Long = MAX_MS,
              repeat: Boolean = false, visualStartMs: Long? = null, visualLengthMs: Long? = null,
@@ -83,8 +84,9 @@ object StickerMaker {
             Kind.IMAGE -> {
                 val bmp = BitmapFactory.decodeFile(visual.path) ?: throw StickerException("No pude abrir esa imagen.")
                 val sq = toSquare(bmp)
-                val count = max(2, ceil(dur / 500.0).toInt())
-                encode(List(count) { sq }, 500, progress)
+                // Imagen quieta: pocos cuadros largos (no hace falta más para que dure lo que el sonido).
+                val count = max(2, ceil(dur / 5000.0).toInt())
+                encode(List(count) { sq }, ceil(dur.toDouble() / count).toInt(), progress)
             }
             Kind.VIDEO -> {
                 // La parte de video pedida; si es más corta que el sonido, se repite.
@@ -98,8 +100,15 @@ object StickerMaker {
         return SoundSticker(webp, ogg, max(1, Math.round(dur / 1000.0)), Audio.waveform(pcm))
     }
 
-    private fun fps(durMs: Long) = if (durMs <= 4000) 10 else 8
-    fun frameMs(durMs: Long) = 1000 / fps(durMs)
+    /**
+     * Cuánto dura cada cuadro. Hasta 5 s, 8 a 10 cuadros por segundo; en los más largos, unos 50 cuadros en total,
+     * porque la animación tiene que entrar en 500 KB (y en la memoria del teléfono).
+     */
+    fun frameMs(durMs: Long): Int = when {
+        durMs <= 4000 -> 100
+        durMs <= 5000 -> 125
+        else -> max(125, (ceil(durMs / 50.0 / 10) * 10).toInt())
+    }
 
     /** Sticker de varias imágenes seguidas (editor de pistas) con un sonido ya mezclado. */
     fun makeSequence(clips: List<Clip>, pcm: Pcm, work: File, progress: (String) -> Unit = {}): SoundSticker {

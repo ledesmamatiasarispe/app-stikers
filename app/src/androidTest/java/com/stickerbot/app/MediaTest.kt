@@ -47,7 +47,14 @@ class MediaTest {
         }
     }
 
-    @Test fun videoConSuSonido() = check("video", StickerMaker.make(asset("video.mp4"), null, work), 5)
+    @Test fun videoConSuSonido() = check("video", StickerMaker.make(asset("video.mp4"), null, work), 6)
+    /** Largos (hasta 1 minuto): tienen que entrar en 500 KB y la animación cubrir todo el sonido. */
+    @Test fun fotoConAudioLargo() = check("foto 15 s", StickerMaker.make(asset("foto.png"), asset("largo.m4a"), work), 15)
+    @Test fun videoConAudioLargoSeRepite() = check("video 15 s", StickerMaker.make(asset("video.mp4"), asset("largo.m4a"), work), 15)
+    @Test fun videoDeUnMinuto() = check("video 60 s",
+        StickerMaker.make(asset("video.mp4"), asset("largo.m4a"), work, lengthMs = 60_000, repeat = true), 60)
+    @Test fun gifDeVeinteSegundos() = check("gif 20 s",
+        StickerMaker.make(asset("anim.gif"), asset("largo.m4a"), work, lengthMs = 20_000, repeat = true), 20)
     @Test fun videoDesdeSegundo2Por3() = check("video 2+3", StickerMaker.make(asset("video.mp4"), null, work, 2000, 3000), 3)
     @Test fun videoConAudioAparte() = check("video+audio", StickerMaker.make(asset("video.mp4"), asset("audio.m4a"), work), 5)
     @Test fun stickerCortoConAudio() = check("sticker corto", StickerMaker.make(asset("corto.webp"), asset("audio.m4a"), work), 5)
@@ -80,6 +87,6 @@ class MediaTest {
         val corto = File(work, "corto.ogg")
         Audio.encodeOgg(Audio.fit(Audio.decode(asset("audio.m4a"), 0, 1500), 1500, false), corto)
         assertTrue(Audio.durationMs(corto) in 1300..1700)
-        check("repetido", StickerMaker.make(asset("corto.webp"), corto, work, repeat = true), 5)
+        check("repetido", StickerMaker.make(asset("corto.webp"), corto, work, lengthMs = 5000, repeat = true), 5)
     }
 }

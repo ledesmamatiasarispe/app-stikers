@@ -16,7 +16,7 @@ class Clip(val file: File, val type: Type, val sourceMs: Long, val hasSound: Boo
 
     /** Desde dónde del video empieza (solo videos). */
     var startMs = 0L
-    var lengthMs = min(StickerMaker.MAX_MS, if (type == Type.VIDEO || type == Type.GIF || type == Type.ANIMATED_WEBP) max(500, sourceMs) else StickerMaker.MAX_MS)
+    var lengthMs = min(StickerMaker.MAX_MS, if (type == Type.VIDEO || type == Type.GIF || type == Type.ANIMATED_WEBP) max(500, sourceMs) else 5000L)
 
     /** Cuánto dura la parte que se repite (si el video, desde startMs, es más corto que lengthMs). */
     val loopSpanMs: Long get() = when (type) {

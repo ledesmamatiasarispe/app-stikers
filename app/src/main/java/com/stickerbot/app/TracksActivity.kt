@@ -57,7 +57,8 @@ class TracksActivity : AppCompatActivity() {
         const val MAX_CLIPS = 10
         private const val MIN_CLIP = 500L
         private const val PREVIEW_SIZE = 256
-        private const val PREVIEW_FRAME_MS = 100
+        /** Foto sola: cuánto dura si no se dice otra cosa. */
+        private const val STILL_MS = 5000L
 
         /** Extra del intent: abrir el proceso actual del bot (con todo lo que se mandó en el chat). */
         const val EXTRA_PROCESO = "proceso"
@@ -88,7 +89,7 @@ class TracksActivity : AppCompatActivity() {
     private val tracks = mutableListOf<Track>()
     private var fromProcess = false
 
-    /** El sticker dura lo que suman las imágenes (5 segundos como máximo). */
+    /** El sticker dura lo que suman las imágenes (1 minuto como máximo). */
     private val stickerMs: Long get() = if (clips.isEmpty()) StickerMaker.MAX_MS else VisualSequence.totalMs(clips).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
 
     private var screen = Screen.INICIO
@@ -204,7 +205,7 @@ class TracksActivity : AppCompatActivity() {
 
     // ---------- Imágenes: orden y duraciones ----------
 
-    /** Si se pasan de 5 segundos, achica las otras imágenes (las más largas primero), y si no alcanza, esta. */
+    /** Si se pasan de 1 minuto, achica las otras imágenes (las más largas primero), y si no alcanza, esta. */
     private fun fitTotal(keep: Clip?) {
         while (VisualSequence.totalMs(clips) > StickerMaker.MAX_MS) {
             val over = VisualSequence.totalMs(clips) - StickerMaker.MAX_MS
@@ -218,7 +219,7 @@ class TracksActivity : AppCompatActivity() {
         val natural = when (c.type) {
             Clip.Type.VIDEO -> c.sourceMs
             Clip.Type.GIF, Clip.Type.ANIMATED_WEBP -> max(1000, c.sourceMs)
-            Clip.Type.STILL -> if (others > 0) 2000 else StickerMaker.MAX_MS
+            Clip.Type.STILL -> if (others > 0) 2000 else STILL_MS
         }
         val room = StickerMaker.MAX_MS - others
         return (min(natural, max(MIN_CLIP, room)) / 100 * 100).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
@@ -301,7 +302,7 @@ class TracksActivity : AppCompatActivity() {
             clips.size == 1 -> {
                 val c = clips[0]
                 Stepper(page, "El sticker dura", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
-                    c.lengthMs, MIN_CLIP, StickerMaker.MAX_MS, 500) { v -> c.lengthMs = v; changedClips() }
+                    c.lengthMs, MIN_CLIP, StickerMaker.MAX_MS, 500, bigStep = 5000) { v -> c.lengthMs = v; changedClips() }
             }
             clips.size > 1 -> page.body("El sticker dura ${Conversation.fmt(stickerMs)}: la suma de las imágenes.")
         }
@@ -368,15 +369,15 @@ class TracksActivity : AppCompatActivity() {
             lateinit var st: Stepper
             videoEarButton = page.primary(VIDEO_EAR_TEXT) { clipStartByEar(c) { st.value = c.startMs; st.refresh(); changed() } }
             st = Stepper(page, "Toma el video desde", "Medio segundo antes", "Medio segundo después", { Conversation.fmt(it) },
-                c.startMs, 0, max(0, c.sourceMs - MIN_CLIP), 500) { v -> c.startMs = v; changed() }
+                c.startMs, 0, max(0, c.sourceMs - MIN_CLIP), 500, bigStep = 5000) { v -> c.startMs = v; changed() }
         }
 
         page.subtitle("¿Cuánto dura?")
         val others = VisualSequence.totalMs(clips) - c.lengthMs
         if (c.type != Clip.Type.STILL) page.body("Si dura más que ${if (c.type == Clip.Type.VIDEO) "lo que queda del video" else "la animación"}, se repite.", muted = true)
         Stepper(page, "Dura", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
-            c.lengthMs, MIN_CLIP, max(MIN_CLIP, StickerMaker.MAX_MS - others), 500) { v -> c.lengthMs = v; changed() }
-        if (clips.size > 1) page.body("Las imágenes suman como máximo 5 segundos. Para que esta dure más, achicá otra.", muted = true)
+            c.lengthMs, MIN_CLIP, max(MIN_CLIP, StickerMaker.MAX_MS - others), 500, bigStep = 5000) { v -> c.lengthMs = v; changed() }
+        if (clips.size > 1) page.body("Las imágenes suman como máximo 1 minuto. Para que esta dure más, achicá otra.", muted = true)
 
         if (clips.size > 1) {
             page.subtitle("Orden")
@@ -425,7 +426,7 @@ class TracksActivity : AppCompatActivity() {
             lateinit var atStepper: Stepper
             markButton = page.primary(MARK_TEXT) { markEntry(t) { atStepper.value = t.atMs; atStepper.refresh(); changed() } }
             atStepper = Stepper(page, "Empieza en", "Una décima antes", "Una décima después", { Conversation.fmt(it) },
-                t.atMs, 0, max(0, stickerMs - 100), 100) { v -> t.atMs = v; changed() }
+                t.atMs, 0, max(0, stickerMs - 100), 100, bigStep = 5000) { v -> t.atMs = v; changed() }
 
             if (t.sourceMs > stickerMs + 300) {
                 page.subtitle("¿Qué parte del audio?")
@@ -433,13 +434,13 @@ class TracksActivity : AppCompatActivity() {
                 lateinit var cutStepper: Stepper
                 earButton = page.primary(EAR_TEXT) { findCutByEar(t) { cutStepper.value = t.cutStartMs; cutStepper.refresh(); changed() } }
                 cutStepper = Stepper(page, "Toma el audio desde", "Medio segundo antes", "Medio segundo después", { Conversation.fmt(it) },
-                    t.cutStartMs, 0, max(0, t.sourceMs - 100), 500) { v -> t.cutStartMs = v; changed() }
+                    t.cutStartMs, 0, max(0, t.sourceMs - 100), 500, bigStep = 5000) { v -> t.cutStartMs = v; changed() }
             }
 
             page.subtitle("¿Cuánto suena?")
             val maxLen = max(500, min(StickerMaker.MAX_MS, t.sourceMs))
             Stepper(page, "Suena durante", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
-                t.lengthMs, min(500, maxLen), maxLen, 500) { v -> t.lengthMs = v; changed() }
+                t.lengthMs, min(500, maxLen), maxLen, 500, bigStep = 5000) { v -> t.lengthMs = v; changed() }
             val loopBtn = page.secondary("") {}
             fun paintLoop() {
                 loopBtn.text = if (t.loop) "🔁 Se repite hasta el final: sí" else "🔁 Se repite hasta el final: no"
@@ -527,12 +528,8 @@ class TracksActivity : AppCompatActivity() {
                         else addClip(copy)
                     } catch (e: Exception) { failed++ }
                 }
-                // Varias imágenes: se reparten los 5 segundos.
-                if (clips.size > 1) {
-                    val each = (StickerMaker.MAX_MS / clips.size / 100 * 100).coerceAtLeast(MIN_CLIP)
-                    clips.forEach { it.lengthMs = min(each, defaultLength(it, 0)) }
-                    fitTotal(null)
-                }
+                // Varias imágenes: cada una dura lo suyo (los videos, lo que duran), sin pasar de 1 minuto entre todas.
+                if (clips.size > 1) fitTotal(clips.first())
                 previewFrames = null
                 say("Listo. Tenés ${clipsText()} y ${tracksText()}." +
                     (if (failed > 0) " $failed de las cosas del proceso no se pudieron abrir." else ""))
@@ -631,6 +628,9 @@ class TracksActivity : AppCompatActivity() {
 
     // ---------- Vista previa (cuadros chicos, iguales a los del sticker) ----------
 
+    /** Vista previa: el mismo ritmo que el sticker (en los largos, pocos cuadros, para no llenar la memoria). */
+    private fun previewFrameMs(cs: List<Clip>) = StickerMaker.frameMs(VisualSequence.totalMs(cs)).coerceAtLeast(100)
+
     private fun renderPreview() {
         previewJob?.cancel()
         if (clips.isEmpty()) { previewFrames = null; return }
@@ -638,7 +638,7 @@ class TracksActivity : AppCompatActivity() {
         previewJob = lifecycleScope.launch {
             delay(250) // si se tocan varios botones seguidos, se arma una sola vez
             val frames = try {
-                withContext(Dispatchers.Default) { VisualSequence.frames(snapshot, VisualSequence.totalMs(snapshot), PREVIEW_FRAME_MS, PREVIEW_SIZE) }
+                withContext(Dispatchers.Default) { VisualSequence.frames(snapshot, VisualSequence.totalMs(snapshot), previewFrameMs(snapshot), PREVIEW_SIZE) }
             } catch (e: Exception) { null } ?: return@launch
             previewFrames = frames
             if (mode == Mode.NONE) previewView?.setImageBitmap(frames.first())
@@ -739,7 +739,7 @@ class TracksActivity : AppCompatActivity() {
                 stopAll(); return
             }
             timeline?.playhead = pos
-            previewFrames?.let { f -> previewView?.setImageBitmap(f[(pos / PREVIEW_FRAME_MS).toInt().coerceIn(0, f.size - 1)]) }
+            previewFrames?.let { f -> previewView?.setImageBitmap(f[(pos / previewFrameMs(clips)).toInt().coerceIn(0, f.size - 1)]) }
             handler.postDelayed(this, 40)
         }
     }

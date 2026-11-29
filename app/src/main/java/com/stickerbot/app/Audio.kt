@@ -149,7 +149,7 @@ object Audio {
     /** Codifica a Ogg/Opus mono (el formato de las notas de voz de WhatsApp). */
     fun encodeOgg(p: Pcm, out: File) {
         val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, Pcm.RATE, 1)
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, 32_000)
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, 128_000) // lo máximo que WhatsApp reprodujo en las pruebas (160k ya no)
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
         codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
