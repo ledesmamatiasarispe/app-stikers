@@ -99,7 +99,21 @@ object StickerMaker {
     }
 
     private fun fps(durMs: Long) = if (durMs <= 4000) 10 else 8
-    private fun frameMs(durMs: Long) = 1000 / fps(durMs)
+    fun frameMs(durMs: Long) = 1000 / fps(durMs)
+
+    /** Sticker de varias imágenes seguidas (editor de pistas) con un sonido ya mezclado. */
+    fun makeSequence(clips: List<Clip>, pcm: Pcm, work: File, progress: (String) -> Unit = {}): SoundSticker {
+        val dur = pcm.durationMs.coerceIn(300, MAX_MS)
+        if (Audio.isSilent(pcm)) throw StickerException("La mezcla es puro silencio. Revisá el volumen de los sonidos.")
+        progress("Preparando la imagen")
+        val per = frameMs(dur)
+        val webpBytes = encode(VisualSequence.frames(clips, dur, per, SIZE, progress), per, progress)
+        val webp = File(work, "sticker-${System.nanoTime()}.webp").apply { writeBytes(webpBytes) }
+        val ogg = File(work, "audio-${System.nanoTime()}.ogg")
+        progress("Preparando el audio")
+        Audio.encodeOgg(pcm, ogg)
+        return SoundSticker(webp, ogg, max(1, Math.round(dur / 1000.0)), Audio.waveform(pcm))
+    }
 
     private fun videoFrames(file: File, startMs: Long, durMs: Long, loopLength: Long, progress: (String) -> Unit): List<Bitmap> {
         val videoDur = videoDurationMs(file).coerceAtLeast(1)
@@ -162,12 +176,12 @@ object StickerMaker {
         return encode(out.map { it ?: fallback }, perFrame, progress)
     }
 
-    fun toSquare(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+    fun toSquare(src: Bitmap, size: Int = SIZE): Bitmap {
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val w = src.width.toFloat(); val h = src.height.toFloat()
-        val scale = min(SIZE / w, SIZE / h)
+        val scale = min(size / w, size / h)
         val dw = w * scale; val dh = h * scale
-        val left = (SIZE - dw) / 2; val top = (SIZE - dh) / 2
+        val left = (size - dw) / 2; val top = (size - dh) / 2
         Canvas(out).drawBitmap(src, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         return out
     }

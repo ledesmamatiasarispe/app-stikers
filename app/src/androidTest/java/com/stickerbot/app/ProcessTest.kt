@@ -66,4 +66,34 @@ class ProcessTest {
         say("texto", "2"); say("texto", "7"); say("texto", "3")
         assertEquals(7000, ProcessStore.load(dir)!!.start)
     }
+
+    /** Varias cosas seguidas en el chat: la primera es la principal y las demás quedan en el proceso. */
+    @Test fun variasCosasSeJuntan() {
+        val dir = BotEngine.processDir(ctx).apply { deleteRecursively() }
+        val c = Conversation(io, File(ctx.cacheDir, "bot-prueba3").apply { mkdirs() }, dir)
+        fun say(kind: String, idOrText: String) {
+            val m = if (kind == "texto") Conversation.Incoming(kind, "x", idOrText) else Conversation.Incoming(kind, idOrText, "")
+            if (c.wants(m)) c.handle(m)
+        }
+        say("video", "video.mp4")
+        say("sticker", "corto.webp")
+        assertTrue(replies.last().startsWith("Sumé el sticker al proceso. Ya van 2 cosas"))
+        say("video", "video.mp4")
+        say("texto", "2")                  // un audio
+        say("audio", "largo.m4a")          // es el sonido (todavía no había)
+        say("audio", "audio.m4a")          // ya hay sonido: se suma
+        assertTrue(replies.last().startsWith("Sumé el audio al proceso. Ya van 4 cosas"))
+        var p = ProcessStore.load(dir)!!
+        assertEquals("video", p.kind); assertTrue(p.active)
+        assertEquals(listOf("sticker", "video", "audio"), p.extras.map { it.first })
+        assertTrue(p.extras.all { it.second.exists() })
+        assertTrue(p.summary.contains("3 cosas más"))
+        assertEquals(0, stickers)
+        say("texto", "1")                  // los primeros 5 segundos → sale el sticker
+        assertEquals(1, stickers)
+        assertEquals(3, ProcessStore.load(dir)!!.extras.size)
+        say("video", "video.mp4")          // ya salió el sticker: proceso nuevo
+        p = ProcessStore.load(dir)!!
+        assertTrue(p.extras.isEmpty())
+    }
 }

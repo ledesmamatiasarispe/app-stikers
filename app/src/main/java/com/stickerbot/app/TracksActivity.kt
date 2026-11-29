@@ -4,11 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.drawable.AnimatedImageDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -18,7 +17,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -30,13 +28,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -45,17 +43,24 @@ import kotlin.math.min
 import com.google.android.material.R as M
 
 /**
- * Editor de pistas: una imagen (video, sticker o foto) y varios sonidos que suenan juntos.
+ * Editor de pistas: varias imágenes seguidas (videos, GIF, stickers o fotos) y varios sonidos que suenan juntos.
  *
  * Pantallas cortas, una por cosa:
- * - Inicio: escuchar, duración, una tarjeta por pista, agregar un sonido y mandar.
- * - Un sonido: preguntas simples (¿cuándo empieza?, ¿qué parte?, ¿cuánto suena?, volumen), primero de oído.
- * - Imagen: cambiarla y elegir desde dónde empieza el video.
- * - Agregar un sonido: archivo, micrófono o el sonido del video.
+ * - Inicio: escuchar, duración, una tarjeta por imagen y por sonido, agregar y mandar.
+ * - Una imagen: desde dónde (videos), cuánto dura, orden, cambiar o quitar.
+ * - Un sonido: ¿cuándo empieza?, ¿qué parte?, ¿cuánto suena?, volumen; primero de oído.
+ * - Agregar un sonido: archivo, micrófono o el sonido de un video.
  */
 class TracksActivity : AppCompatActivity() {
     companion object {
-        const val MAX_TRACKS = 6
+        const val MAX_TRACKS = 8
+        const val MAX_CLIPS = 10
+        private const val MIN_CLIP = 500L
+        private const val PREVIEW_SIZE = 256
+        private const val PREVIEW_FRAME_MS = 100
+
+        /** Extra del intent: abrir el proceso actual del bot (con todo lo que se mandó en el chat). */
+        const val EXTRA_PROCESO = "proceso"
 
         // Extras para abrir con lo que había en el editor simple.
         private const val X_VISUAL = "visual"
@@ -76,38 +81,37 @@ class TracksActivity : AppCompatActivity() {
                 .putExtra(X_SOUND_START, soundStart).putExtra(X_REPEAT, repeat)
     }
 
-    private enum class Kind { VIDEO, STILL }
-    private enum class Screen { INICIO, PISTA, IMAGEN, AGREGAR }
+    private enum class Screen { INICIO, SONIDO, IMAGEN, AGREGAR }
 
     private val work by lazy { File(cacheDir, "pistas").apply { mkdirs() } }
-    private var visual: File? = null
-    private var kind = Kind.VIDEO
-    private var videoMs = 0L
-    private var videoHasSound = false
-    private var videoStartMs = 0L
-    private var stillLabel = "Foto" // qué es la imagen cuando no es un video: GIF animado, sticker o foto
-    private var stickerMs = StickerMaker.MAX_MS
+    private val clips = mutableListOf<Clip>()
     private val tracks = mutableListOf<Track>()
+    private var fromProcess = false
+
+    /** El sticker dura lo que suman las imágenes (5 segundos como máximo). */
+    private val stickerMs: Long get() = if (clips.isEmpty()) StickerMaker.MAX_MS else VisualSequence.totalMs(clips).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
 
     private var screen = Screen.INICIO
-    private var current: Track? = null // el sonido abierto en la pantalla PISTA
+    private var currentTrack: Track? = null
+    private var currentClip: Clip? = null
+    private var replaceClip: Clip? = null // al elegir una imagen: reemplaza esta (o agrega una nueva si es null)
 
     private lateinit var scroll: ScrollView
     private lateinit var page: LinearLayout
     private var status: TextView? = null
     private var statusText = ""
     private var timeline: TimelineView? = null
+    private var previewView: ImageView? = null
     private var playButton: MaterialButton? = null
     private var soloButton: MaterialButton? = null
     private var markButton: MaterialButton? = null
     private var earButton: MaterialButton? = null
     private var videoEarButton: MaterialButton? = null
-    private var playerView: PlayerView? = null
-    private var stickerView: ImageView? = null
-    private val homeCards = LinkedHashMap<Track?, MaterialCardView>()
+    private val homeCards = LinkedHashMap<Any, MaterialCardView>()
 
-    private var player: ExoPlayer? = null      // imagen del video (muda, salvo al elegir de oído su comienzo)
-    private var earPlayer: ExoPlayer? = null   // un archivo de sonido entero, para buscar la parte de oído
+    private var previewFrames: List<Bitmap>? = null
+    private var previewJob: Job? = null
+    private var earPlayer: ExoPlayer? = null   // un archivo entero, para elegir de oído
     private var audio: AudioTrack? = null      // la mezcla
     private val handler = Handler(Looper.getMainLooper())
 
@@ -127,7 +131,11 @@ class TracksActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { goBack() }
         })
-        if (intent?.hasExtra(X_VISUAL) == true) loadFromSimpleEditor() else show(Screen.INICIO)
+        when {
+            intent?.getBooleanExtra(EXTRA_PROCESO, false) == true -> loadProcess()
+            intent?.hasExtra(X_VISUAL) == true -> loadFromSimpleEditor()
+            else -> show(Screen.INICIO)
+        }
     }
 
     override fun onSupportNavigateUp(): Boolean { goBack(); return true }
@@ -144,11 +152,11 @@ class TracksActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        player?.release(); earPlayer?.release(); audio?.release()
+        earPlayer?.release(); audio?.release()
         super.onDestroy()
     }
 
-    /** Mensaje de estado (TalkBack lo lee). Se conserva al cambiar de pantalla. */
+    /** Mensaje de estado (TalkBack lo lee). Aparece en la pantalla siguiente una sola vez. */
     private fun say(msg: String) {
         statusText = msg
         status?.text = msg
@@ -156,23 +164,95 @@ class TracksActivity : AppCompatActivity() {
 
     // ---------- Nombres y resúmenes ----------
 
-    private fun trackTitle(t: Track): String =
-        if (t.followsVideo) "Sonido del video" else "Sonido ${tracks.indexOf(t) + 1}: ${t.name}"
+    private fun clipTitle(c: Clip) = "Imagen ${clips.indexOf(c) + 1}: ${c.label}"
+
+    private fun clipSummary(c: Clip): String {
+        val i = clips.indexOf(c)
+        val at = VisualSequence.starts(clips).getOrElse(i) { 0 }
+        val parts = ArrayList<String>()
+        parts += if (clips.size == 1) "Dura ${Conversation.fmt(c.lengthMs)}"
+                 else "Se ve desde ${Conversation.fmt(at)} hasta ${Conversation.fmt(at + c.lengthMs)}"
+        if (c.type == Clip.Type.VIDEO) parts += "toma el video desde ${Conversation.fmt(c.startMs)}"
+        if (c.type != Clip.Type.STILL && c.loopSpanMs < c.lengthMs) parts += "se repite"
+        return parts.joinToString(", ") + "."
+    }
+
+    private fun trackTitle(t: Track): String {
+        val c = t.clip
+        return when {
+            c != null && clips.size == 1 -> "Sonido del video"
+            c != null -> "Sonido de la imagen ${clips.indexOf(c) + 1}"
+            else -> "Sonido ${tracks.indexOf(t) + 1}: ${t.name}"
+        }
+    }
 
     private fun volumeText(t: Track) = if (t.volume == 0) "muda" else "volumen ${t.volume} %"
 
     private fun summary(t: Track): String {
-        if (t.followsVideo) return "Suena junto con la imagen, ${volumeText(t)}."
+        t.clip?.let { c ->
+            return if (clips.size == 1) "Suena junto con la imagen, ${volumeText(t)}."
+                   else "Suena mientras se ve la imagen ${clips.indexOf(c) + 1}, ${volumeText(t)}."
+        }
         if (t.atMs >= stickerMs) return "Empieza después de que termina el sticker: no se escucha."
         val end = t.endMs(stickerMs)
         return "Empieza en ${Conversation.fmt(t.atMs)} y termina en ${Conversation.fmt(end)}" +
             (if (t.loop) ", repitiéndose" else "") + ", ${volumeText(t)}."
     }
 
-    private fun imageSummary(): String = when {
-        visual == null -> "Todavía no elegiste ninguna."
-        kind == Kind.VIDEO -> "Video de ${Conversation.fmt(videoMs)}, empieza en ${Conversation.fmt(videoStartMs)}."
-        else -> "$stillLabel."
+    private fun tracksText() = when (tracks.size) { 0 -> "ningún sonido"; 1 -> "un sonido"; else -> "${tracks.size} sonidos" }
+    private fun clipsText() = when (clips.size) { 0 -> "ninguna imagen"; 1 -> "una imagen"; else -> "${clips.size} imágenes" }
+
+    // ---------- Imágenes: orden y duraciones ----------
+
+    /** Si se pasan de 5 segundos, achica las otras imágenes (las más largas primero), y si no alcanza, esta. */
+    private fun fitTotal(keep: Clip?) {
+        while (VisualSequence.totalMs(clips) > StickerMaker.MAX_MS) {
+            val over = VisualSequence.totalMs(clips) - StickerMaker.MAX_MS
+            val victim = clips.filter { it !== keep && it.lengthMs > MIN_CLIP }.maxByOrNull { it.lengthMs }
+                ?: keep?.takeIf { it.lengthMs > MIN_CLIP } ?: break
+            victim.lengthMs = max(MIN_CLIP, victim.lengthMs - max(100, min(over, victim.lengthMs - MIN_CLIP)))
+        }
+    }
+
+    private fun defaultLength(c: Clip, others: Long): Long {
+        val natural = when (c.type) {
+            Clip.Type.VIDEO -> c.sourceMs
+            Clip.Type.GIF, Clip.Type.ANIMATED_WEBP -> max(1000, c.sourceMs)
+            Clip.Type.STILL -> if (others > 0) 2000 else StickerMaker.MAX_MS
+        }
+        val room = StickerMaker.MAX_MS - others
+        return (min(natural, max(MIN_CLIP, room)) / 100 * 100).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
+    }
+
+    private fun linkedTrack(c: Clip): Track? = tracks.firstOrNull { it.clip === c }
+
+    private suspend fun addClip(f: File, replace: Clip? = null, withSound: Boolean = true): Clip {
+        val c = withContext(Dispatchers.IO) { Clip.from(f) }
+        if (replace != null && replace in clips) {
+            val i = clips.indexOf(replace)
+            c.lengthMs = replace.lengthMs.coerceAtMost(if (c.type == Clip.Type.VIDEO) max(MIN_CLIP, c.sourceMs) else StickerMaker.MAX_MS)
+            clips[i] = c
+            linkedTrack(replace)?.let { tracks.remove(it) }
+        } else {
+            if (clips.size >= MAX_CLIPS) throw StickerException("Ya hay $MAX_CLIPS imágenes, que es el máximo.")
+            c.lengthMs = defaultLength(c, VisualSequence.totalMs(clips))
+            clips.add(c)
+        }
+        fitTotal(keep = c)
+        if (withSound && c.hasSound) tracks.add(clipTrack(c))
+        return c
+    }
+
+    private suspend fun clipTrack(c: Clip): Track {
+        val t = Track("Sonido del video", c.file, withContext(Dispatchers.IO) { Audio.durationMs(c.file) }, followsVideo = true)
+        t.clip = c
+        t.pcm = withContext(Dispatchers.IO) { Audio.decode(c.file, 0, Mixer.MAX_SOURCE_MS) }
+        return t
+    }
+
+    private fun removeClip(c: Clip) {
+        clips.remove(c)
+        linkedTrack(c)?.let { tracks.remove(it) }
     }
 
     // ---------- Pantallas ----------
@@ -181,101 +261,71 @@ class TracksActivity : AppCompatActivity() {
         stopAll()
         screen = s
         page.removeAllViews()
-        status = null; timeline = null; playButton = null; soloButton = null
+        status = null; timeline = null; previewView = null; playButton = null; soloButton = null
         markButton = null; earButton = null; videoEarButton = null; recordButton = null
         sendButton = null; sendProgress = null; sendStatus = null
         homeCards.clear()
-        playerView?.player = null; playerView = null; stickerView = null; poster = null
         when (s) {
             Screen.INICIO -> home()
-            Screen.PISTA -> current?.takeIf { it in tracks }?.let { trackScreen(it) } ?: run { screen = Screen.INICIO; home() }
-            Screen.IMAGEN -> imageScreen()
+            Screen.SONIDO -> currentTrack?.takeIf { it in tracks }?.let { trackScreen(it) } ?: run { screen = Screen.INICIO; home() }
+            Screen.IMAGEN -> currentClip?.takeIf { it in clips }?.let { clipScreen(it) } ?: run { screen = Screen.INICIO; home() }
             Screen.AGREGAR -> addScreen()
         }
         scroll.scrollTo(0, 0)
         announce?.let { page.announceForAccessibility(it) }
     }
 
-    /** Muestra el último aviso una sola vez: en la pantalla siguiente ya no aparece. */
     private fun addStatus() {
         status = page.live(statusText)
         statusText = ""
     }
 
-    private fun addPreview(withTimeline: Boolean) {
-        val v = visual ?: return
-        val box = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
-        if (kind == Kind.VIDEO) {
-            val p = player ?: return
-            playerView = PlayerView(this).apply {
-                player = p; useController = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-            box.addView(playerView)
-            // Quieto, el reproductor no dibuja nada: encima va una foto del cuadro donde empieza el video.
-            poster = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setBackgroundColor(0xFF000000.toInt())
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            box.addView(poster)
-            updatePoster()
-        } else {
-            val iv = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                setImageDrawable(ImageDecoder.decodeDrawable(ImageDecoder.createSource(v)))
-            }
-            stickerView = iv; box.addView(iv)
-        }
-        page.addView(box, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(12) })
-        if (withTimeline) {
-            timeline = TimelineView(this).also { page.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }) }
-        }
-    }
-
-    private var poster: ImageView? = null
-
-    /** Foto del cuadro donde empieza el video. */
-    private fun updatePoster() {
-        val iv = poster ?: return
-        val v = visual ?: return
-        val at = videoStartMs
-        lifecycleScope.launch {
-            val bmp = withContext(Dispatchers.IO) {
-                try {
-                    android.media.MediaMetadataRetriever().use { r ->
-                        r.setDataSource(v.path)
-                        r.getScaledFrameAtTime(at * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST, 720, 720)
-                    }
-                } catch (e: Exception) { null }
-            }
-            if (bmp != null && poster === iv) iv.setImageBitmap(bmp)
-        }
-    }
-
-    /** Pantalla principal: escuchar, duración, pistas, agregar y mandar. */
+    /** Pantalla principal. */
     private fun home() {
         page.title("Editor de pistas")
         addStatus()
-        addPreview(withTimeline = true)
+        if (clips.isNotEmpty()) {
+            previewView = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(0xFF000000.toInt())
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                previewFrames?.firstOrNull()?.let { setImageBitmap(it) }
+            }
+            page.addView(previewView, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(12) })
+            timeline = TimelineView(this).also { page.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }) }
+            if (previewFrames == null) renderPreview()
+        }
         playButton = page.primary(PLAY_TEXT) { togglePlay() }
 
-        Stepper(page, "El sticker dura", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
-            stickerMs, 500, StickerMaker.MAX_MS, 500) { v ->
-            stickerMs = v
-            refreshHomeCards(); timeline?.refresh()
+        when {
+            clips.size == 1 -> {
+                val c = clips[0]
+                Stepper(page, "El sticker dura", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
+                    c.lengthMs, MIN_CLIP, StickerMaker.MAX_MS, 500) { v -> c.lengthMs = v; changedClips() }
+            }
+            clips.size > 1 -> page.body("El sticker dura ${Conversation.fmt(stickerMs)}: la suma de las imágenes.")
         }
 
-        page.subtitle("Pistas")
-        page.body("Tocá una pista para ajustarla.", muted = true)
-        homeCards[null] = page.colorCard("🖼️", "Imagen", imageSummary(), Palette.VIOLETA) {
-            show(Screen.IMAGEN, announce = "Imagen")
+        page.subtitle("Imágenes")
+        page.body(if (clips.size > 1) "Se ven una detrás de otra. Tocá una para cambiar su orden o su duración." else "Tocá la imagen para ajustarla.", muted = true)
+        val violet = intArrayOf(Palette.VIOLETA, 0xFF4A2C8A.toInt())
+        clips.forEachIndexed { i, c ->
+            homeCards[c] = page.colorCard("🖼️", clipTitle(c), clipSummary(c), violet[i % 2]) {
+                currentClip = c; show(Screen.IMAGEN, announce = clipTitle(c))
+            }
         }
+        if (clips.size < MAX_CLIPS) page.colorCard("➕", if (clips.isEmpty()) "Elegir la imagen" else "Agregar otra imagen",
+            "Un video, un GIF o una foto.", Palette.GRIS) {
+            replaceClip = null
+            pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        }
+
+        page.subtitle("Sonidos")
+        page.body("Suenan todos juntos. Tocá uno para elegir cuándo empieza, qué parte y el volumen.", muted = true)
         val colors = intArrayOf(Palette.AZUL, Palette.NARANJA, Palette.VERDE, Palette.ROSA, Palette.TURQUESA, Palette.AMBAR)
         tracks.forEachIndexed { i, t ->
-            homeCards[t] = page.colorCard(if (t.followsVideo) "🎬" else "🎵", trackTitle(t), summary(t), colors[i % colors.size]) {
-                current = t; show(Screen.PISTA, announce = trackTitle(t))
+            homeCards[t] = page.colorCard(if (t.clip != null) "🎬" else "🎵", trackTitle(t), summary(t), colors[i % colors.size]) {
+                currentTrack = t; show(Screen.SONIDO, announce = trackTitle(t))
             }
         }
         if (tracks.size < MAX_TRACKS) page.colorCard("➕", "Agregar un sonido", "Un audio, un video o una grabación.", Palette.GRIS) {
@@ -292,15 +342,71 @@ class TracksActivity : AppCompatActivity() {
         sendStatus = page.live()
     }
 
-    /** Actualiza el texto de las tarjetas de inicio (por ejemplo, al cambiar la duración). */
-    private fun refreshHomeCards() {
-        for ((t, card) in homeCards) {
-            val detail = if (t == null) imageSummary() else summary(t)
-            card.contentDescription = (if (t == null) "Imagen" else trackTitle(t)) + ". " + detail
+    /** Algo cambió en las imágenes: textos, línea de tiempo y vista previa. */
+    private fun changedClips() {
+        for ((k, card) in homeCards) {
+            val (title, detail) = when (k) { is Clip -> clipTitle(k) to clipSummary(k); is Track -> trackTitle(k) to summary(k); else -> continue }
+            card.contentDescription = "$title. $detail"
             ((card.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? LinearLayout)?.let { texts ->
                 (texts.getChildAt(1) as? TextView)?.text = detail
             }
         }
+        timeline?.refresh()
+        renderPreview()
+    }
+
+    /** Pantalla de una imagen. */
+    private fun clipScreen(c: Clip) {
+        page.title(clipTitle(c))
+        val sum = page.live(clipSummary(c))
+        addStatus()
+        val changed = { sum.text = clipSummary(c); renderPreview() }
+
+        if (c.type == Clip.Type.VIDEO && c.sourceMs > 600) {
+            page.subtitle("¿Desde dónde del video?")
+            page.body("El video dura ${Conversation.fmt(c.sourceMs)}. Tocá el botón de oído: suena el video y tocás el mismo botón cuando llegue la parte que querés.", muted = true)
+            lateinit var st: Stepper
+            videoEarButton = page.primary(VIDEO_EAR_TEXT) { clipStartByEar(c) { st.value = c.startMs; st.refresh(); changed() } }
+            st = Stepper(page, "Toma el video desde", "Medio segundo antes", "Medio segundo después", { Conversation.fmt(it) },
+                c.startMs, 0, max(0, c.sourceMs - MIN_CLIP), 500) { v -> c.startMs = v; changed() }
+        }
+
+        page.subtitle("¿Cuánto dura?")
+        val others = VisualSequence.totalMs(clips) - c.lengthMs
+        if (c.type != Clip.Type.STILL) page.body("Si dura más que ${if (c.type == Clip.Type.VIDEO) "lo que queda del video" else "la animación"}, se repite.", muted = true)
+        Stepper(page, "Dura", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
+            c.lengthMs, MIN_CLIP, max(MIN_CLIP, StickerMaker.MAX_MS - others), 500) { v -> c.lengthMs = v; changed() }
+        if (clips.size > 1) page.body("Las imágenes suman como máximo 5 segundos. Para que esta dure más, achicá otra.", muted = true)
+
+        if (clips.size > 1) {
+            page.subtitle("Orden")
+            val i = clips.indexOf(c)
+            if (i > 0) page.secondary("⬆️ Pasar antes (que sea la imagen $i)") { moveClip(c, -1) }
+            if (i < clips.size - 1) page.secondary("⬇️ Pasar después (que sea la imagen ${i + 2})") { moveClip(c, +1) }
+        }
+
+        page.space(8)
+        page.secondary("Cambiar por otro video, GIF o foto") {
+            replaceClip = c
+            pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        }
+        page.secondary("🗑️ Quitar esta imagen") {
+            confirm("¿Quitar «${clipTitle(c)}»?", "Quitar") {
+                removeClip(c); previewFrames = null
+                say("Imagen quitada. Quedan ${clipsText()}.")
+                show(Screen.INICIO, announce = "Imagen quitada")
+            }
+        }
+        page.primary("✓ Listo, volver") { show(Screen.INICIO, announce = "Editor de pistas") }
+    }
+
+    private fun moveClip(c: Clip, d: Int) {
+        val i = clips.indexOf(c); val j = i + d
+        if (j !in clips.indices) return
+        clips.removeAt(i); clips.add(j, c)
+        previewFrames = null
+        say("Listo, ahora es la imagen ${j + 1}.")
+        show(Screen.IMAGEN, announce = "Ahora es la imagen ${j + 1}")
     }
 
     /** Pantalla de un sonido. */
@@ -311,10 +417,9 @@ class TracksActivity : AppCompatActivity() {
         val changed = { sum.text = summary(t) }
         soloButton = page.secondary(SOLO_TEXT) { toggleSolo(t) }
 
-        if (t.followsVideo) {
-            page.body("Este sonido va siempre junto con la imagen, así que no se mueve. Podés cambiarle el volumen o quitarlo.")
+        if (t.clip != null) {
+            page.body("Este sonido va siempre junto con su imagen: se mueve y se corta con ella. Podés cambiarle el volumen o quitarlo.")
         } else {
-            // ¿Cuándo empieza?
             page.subtitle("¿Cuándo empieza a sonar?")
             page.body("Tocá el botón de oído: suena el sticker sin este sonido. Cuando llegue el momento, tocá el mismo botón otra vez.", muted = true)
             lateinit var atStepper: Stepper
@@ -322,7 +427,6 @@ class TracksActivity : AppCompatActivity() {
             atStepper = Stepper(page, "Empieza en", "Una décima antes", "Una décima después", { Conversation.fmt(it) },
                 t.atMs, 0, max(0, stickerMs - 100), 100) { v -> t.atMs = v; changed() }
 
-            // ¿Qué parte del audio? (solo si el audio es más largo que el sticker)
             if (t.sourceMs > stickerMs + 300) {
                 page.subtitle("¿Qué parte del audio?")
                 page.body("El audio dura ${Conversation.fmt(t.sourceMs)}. Tocá el botón de oído: suena el audio y tocás el mismo botón cuando empiece la parte que querés.", muted = true)
@@ -332,7 +436,6 @@ class TracksActivity : AppCompatActivity() {
                     t.cutStartMs, 0, max(0, t.sourceMs - 100), 500) { v -> t.cutStartMs = v; changed() }
             }
 
-            // ¿Cuánto suena?
             page.subtitle("¿Cuánto suena?")
             val maxLen = max(500, min(StickerMaker.MAX_MS, t.sourceMs))
             Stepper(page, "Suena durante", "Medio segundo menos", "Medio segundo más", { Conversation.fmt(it) },
@@ -361,27 +464,6 @@ class TracksActivity : AppCompatActivity() {
         page.primary("✓ Listo, volver") { show(Screen.INICIO, announce = "Editor de pistas") }
     }
 
-    /** Pantalla de la imagen. */
-    private fun imageScreen() {
-        page.title("Imagen")
-        page.body(imageSummary())
-        addStatus()
-        addPreview(withTimeline = false)
-        page.secondary(if (visual == null) "Elegir un video, GIF o foto" else "Cambiar por otro video, GIF o foto") {
-            pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-        }
-        if (visual != null && kind == Kind.VIDEO && videoMs > 600) {
-            page.subtitle("¿Desde dónde empieza el video?")
-            page.body("Tocá el botón de oído: suena el video con su sonido. Tocá el mismo botón cuando llegue la parte que querés.", muted = true)
-            lateinit var st: Stepper
-            videoEarButton = page.primary(VIDEO_EAR_TEXT) { videoStartByEar { st.value = videoStartMs; st.refresh(); updatePoster() } }
-            st = Stepper(page, "El video empieza en", "Medio segundo antes", "Medio segundo después", { Conversation.fmt(it) },
-                videoStartMs, 0, max(0, videoMs - 500), 500) { v -> videoStartMs = v; player?.seekTo(v); updatePoster() }
-        }
-        page.space(8)
-        page.primary("✓ Listo, volver") { show(Screen.INICIO, announce = "Editor de pistas") }
-    }
-
     /** Pantalla para agregar un sonido. */
     private fun addScreen() {
         page.title("Agregar un sonido")
@@ -391,14 +473,14 @@ class TracksActivity : AppCompatActivity() {
         }
         recordButton = page.primary(if (recorder != null) STOP_REC_TEXT else REC_TEXT) { toggleRecording() }
         page.body("Grabás hasta 30 segundos. Tocá el mismo botón para parar.", muted = true)
-        val v = visual
-        if (v != null && kind == Kind.VIDEO && videoHasSound && tracks.none { it.followsVideo }) {
-            page.colorCard("🎬", "El sonido del video", "Lo vuelve a poner, junto con la imagen.", Palette.VIOLETA) {
+        clips.filter { it.hasSound && linkedTrack(it) == null }.forEach { c ->
+            val name = if (clips.size == 1) "El sonido del video" else "El sonido de la imagen ${clips.indexOf(c) + 1}"
+            page.colorCard("🎬", name, "Suena junto con esa imagen.", Palette.VIOLETA) {
                 lifecycleScope.launch {
-                    val t = videoTrack(v)
-                    tracks.add(0, t)
-                    say("Volvió el sonido del video.")
-                    current = t; show(Screen.PISTA, announce = "Sonido del video agregado")
+                    val t = clipTrack(c)
+                    tracks.add(t)
+                    say("Agregado.")
+                    currentTrack = t; show(Screen.SONIDO, announce = "${trackTitle(t)} agregado")
                 }
             }
         }
@@ -414,33 +496,74 @@ class TracksActivity : AppCompatActivity() {
         return f
     }
 
+    private fun copyFile(src: File, name: String): File =
+        File(work, "$name-${System.nanoTime()}").also { src.copyTo(it) }
+
+    /** Abre el proceso del bot: lo principal y todo lo demás que se mandó en el chat. */
+    private fun loadProcess() {
+        fromProcess = true
+        val p = BotEngine.currentProcess(this)
+        if (p == null) { say("No hay ningún proceso del bot para abrir."); show(Screen.INICIO); return }
+        say("Abriendo el proceso…")
+        show(Screen.INICIO)
+        lifecycleScope.launch {
+            try {
+                // Copias propias: el bot puede seguir con otra cosa mientras editás.
+                val main = withContext(Dispatchers.IO) { copyFile(p.visual, "proceso-imagen") }
+                val c = addClip(main, withSound = false)
+                if (p.ownSound) { c.startMs = p.start; c.lengthMs = p.length.coerceIn(MIN_CLIP, StickerMaker.MAX_MS) }
+                if (c.hasSound && (p.ownSound || p.sound == null)) tracks.add(clipTrack(c))
+                p.sound?.takeIf { !p.ownSound }?.let { snd ->
+                    val t = newTrack(withContext(Dispatchers.IO) { copyFile(snd, "proceso-sonido") }, "sonido elegido")
+                    t.cutStartMs = p.start; t.loop = p.repeat
+                    t.lengthMs = min(p.length, max(100, t.availableMs))
+                    tracks.add(t)
+                }
+                var failed = 0
+                for ((kind, f) in p.extras) {
+                    try {
+                        val copy = withContext(Dispatchers.IO) { copyFile(f, "proceso-extra") }
+                        if (kind == "audio") tracks.add(newTrack(copy, "audio ${tracks.count { it.clip == null } + 1}"))
+                        else addClip(copy)
+                    } catch (e: Exception) { failed++ }
+                }
+                // Varias imágenes: se reparten los 5 segundos.
+                if (clips.size > 1) {
+                    val each = (StickerMaker.MAX_MS / clips.size / 100 * 100).coerceAtLeast(MIN_CLIP)
+                    clips.forEach { it.lengthMs = min(each, defaultLength(it, 0)) }
+                    fitTotal(null)
+                }
+                previewFrames = null
+                say("Listo. Tenés ${clipsText()} y ${tracksText()}." +
+                    (if (failed > 0) " $failed de las cosas del proceso no se pudieron abrir." else ""))
+            } catch (e: Exception) {
+                say(e.message ?: "No pude abrir el proceso.")
+            }
+            show(Screen.INICIO, announce = statusText)
+        }
+    }
+
     private fun loadFromSimpleEditor() {
         val i = intent
         val v = File(i.getStringExtra(X_VISUAL)!!)
-        val sticker = i.getStringExtra(X_KIND) == "sticker"
         say("Abriendo lo que tenías en el editor…")
         show(Screen.INICIO)
         lifecycleScope.launch {
             try {
-                if (sticker) stillLabel = when (withContext(Dispatchers.IO) { StickerMaker.kindOf(v) }) {
-                    StickerMaker.Kind.GIF -> "GIF animado"
-                    StickerMaker.Kind.ANIMATED_WEBP -> "Sticker animado"
-                    else -> "Foto o sticker"
-                }
-                setVisual(v, if (sticker) Kind.STILL else Kind.VIDEO)
-                videoStartMs = i.getLongExtra(X_VSTART, 0)
-                player?.seekTo(videoStartMs)
-                stickerMs = i.getLongExtra(X_LENGTH, StickerMaker.MAX_MS).coerceIn(500, StickerMaker.MAX_MS)
                 val ownSound = i.getBooleanExtra(X_OWN_SOUND, false)
                 val other = i.getStringExtra(X_SOUND)?.let { File(it) }?.takeIf { it.exists() }
+                val c = addClip(v, withSound = false)
+                c.startMs = i.getLongExtra(X_VSTART, 0)
+                c.lengthMs = i.getLongExtra(X_LENGTH, StickerMaker.MAX_MS).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
+                if (c.hasSound && (ownSound || other == null)) tracks.add(clipTrack(c))
                 if (!ownSound && other != null) {
-                    tracks.removeAll { it.followsVideo } // usabas otro sonido: el del video no va
                     val t = newTrack(other, "sonido elegido")
                     t.cutStartMs = i.getLongExtra(X_SOUND_START, 0)
                     t.loop = i.getBooleanExtra(X_REPEAT, false)
                     t.lengthMs = min(stickerMs, max(100, t.availableMs))
                     tracks.add(t)
                 }
+                previewFrames = null
                 say("Listo. Tenés ${tracksText()}.")
             } catch (e: Exception) {
                 say(e.message ?: "No pude abrir lo del editor.")
@@ -451,48 +574,28 @@ class TracksActivity : AppCompatActivity() {
 
     private fun loadVisual(uri: Uri) {
         stopAll()
+        val replace = replaceClip
+        replaceClip = null
         say("Abriendo…")
         lifecycleScope.launch {
+            var opened: Clip? = null
             try {
                 val f = withContext(Dispatchers.IO) { copyToCache(uri, "imagen") }
-                val k = withContext(Dispatchers.IO) { StickerMaker.kindOf(f) }
-                stillLabel = when (k) {
-                    StickerMaker.Kind.GIF -> "GIF animado"
-                    StickerMaker.Kind.ANIMATED_WEBP -> "Sticker animado"
-                    else -> "Foto"
-                }
-                setVisual(f, if (k == StickerMaker.Kind.VIDEO) Kind.VIDEO else Kind.STILL)
-                say(if (kind == Kind.VIDEO) "Video de ${Conversation.fmt(videoMs)} cargado." +
-                        (if (videoHasSound) " Su sonido quedó como una pista." else " No tiene sonido: agregá uno.")
-                    else "$stillLabel cargado. Ahora agregá un sonido.")
+                val c = addClip(f, replace)
+                opened = c
+                previewFrames = null
+                say("${c.label} ${if (replace != null) "puesto en lugar del anterior" else "agregado como imagen ${clips.indexOf(c) + 1}"}." +
+                    when {
+                        c.hasSound -> " Su sonido quedó como un sonido más."
+                        tracks.isEmpty() -> " Ahora agregá un sonido."
+                        else -> ""
+                    })
             } catch (e: Exception) {
                 say(e.message ?: "No pude abrir esa imagen o video.")
             }
-            show(Screen.INICIO, announce = statusText)
+            if (opened != null && (replace != null || clips.size > 1)) { currentClip = opened; show(Screen.IMAGEN, announce = statusText) }
+            else show(Screen.INICIO, announce = statusText)
         }
-    }
-
-    /** Cambia la imagen. Si es un video con sonido, su sonido pasa a ser una pista (pegada a la imagen). */
-    private suspend fun setVisual(f: File, k: Kind) {
-        val ms = if (k == Kind.VIDEO) withContext(Dispatchers.IO) { StickerMaker.videoDurationMs(f) } else 0
-        if (k == Kind.VIDEO && ms <= 0) throw StickerException("No pude leer ese video.")
-        tracks.removeAll { it.followsVideo }
-        visual = f; kind = k; videoMs = ms; videoStartMs = 0
-        player?.release(); player = null
-        if (k == Kind.VIDEO) {
-            player = ExoPlayer.Builder(this).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.fromFile(f))); volume = 0f; prepare()
-            }
-            if (tracks.isEmpty()) stickerMs = min(StickerMaker.MAX_MS, ms).coerceAtLeast(500)
-        }
-        videoHasSound = k == Kind.VIDEO && withContext(Dispatchers.IO) { Audio.hasAudio(f) }
-        if (videoHasSound) tracks.add(0, videoTrack(f))
-    }
-
-    private suspend fun videoTrack(f: File): Track {
-        val t = Track("Sonido del video", f, withContext(Dispatchers.IO) { Audio.durationMs(f) }, followsVideo = true)
-        t.pcm = withContext(Dispatchers.IO) { Audio.decode(f, 0, Mixer.MAX_SOURCE_MS) }
-        return t
     }
 
     private suspend fun newTrack(f: File, name: String): Track {
@@ -513,7 +616,7 @@ class TracksActivity : AppCompatActivity() {
                 val t = newTrack(f, name)
                 tracks.add(t)
                 say("Agregado. Dura ${Conversation.fmt(t.sourceMs)} y empieza al principio del sticker.")
-                current = t; show(Screen.PISTA, announce = "${trackTitle(t)} agregado")
+                currentTrack = t; show(Screen.SONIDO, announce = "${trackTitle(t)} agregado")
             } catch (e: Exception) {
                 say(e.message ?: "No pude abrir ese sonido.")
             }
@@ -526,10 +629,20 @@ class TracksActivity : AppCompatActivity() {
         }
     } catch (e: Exception) { null }
 
-    private fun tracksText(): String = when (tracks.size) {
-        0 -> "ningún sonido"
-        1 -> "un sonido"
-        else -> "${tracks.size} sonidos"
+    // ---------- Vista previa (cuadros chicos, iguales a los del sticker) ----------
+
+    private fun renderPreview() {
+        previewJob?.cancel()
+        if (clips.isEmpty()) { previewFrames = null; return }
+        val snapshot = clips.map { c -> Clip(c.file, c.type, c.sourceMs, c.hasSound).also { it.startMs = c.startMs; it.lengthMs = c.lengthMs } }
+        previewJob = lifecycleScope.launch {
+            delay(250) // si se tocan varios botones seguidos, se arma una sola vez
+            val frames = try {
+                withContext(Dispatchers.Default) { VisualSequence.frames(snapshot, VisualSequence.totalMs(snapshot), PREVIEW_FRAME_MS, PREVIEW_SIZE) }
+            } catch (e: Exception) { null } ?: return@launch
+            previewFrames = frames
+            if (mode == Mode.NONE) previewView?.setImageBitmap(frames.first())
+        }
     }
 
     // ---------- Grabar con el micrófono ----------
@@ -585,7 +698,7 @@ class TracksActivity : AppCompatActivity() {
                 val t = newTrack(f, "grabación $n")
                 tracks.add(t)
                 say("Grabación de ${Conversation.fmt(t.sourceMs)} agregada.")
-                current = t; show(Screen.PISTA, announce = "${trackTitle(t)} agregada")
+                currentTrack = t; show(Screen.SONIDO, announce = "${trackTitle(t)} agregada")
             } catch (e: Exception) {
                 say(e.message ?: "No pude usar la grabación.")
             }
@@ -599,7 +712,7 @@ class TracksActivity : AppCompatActivity() {
     private val STOP_TEXT = "⏸ Parar"
     private val MARK_TEXT = "👂 Elegir de oído cuándo empieza"
     private val EAR_TEXT = "👂 Buscar de oído la parte del audio"
-    private val VIDEO_EAR_TEXT = "👂 Elegir de oído desde dónde empieza"
+    private val VIDEO_EAR_TEXT = "👂 Elegir de oído desde dónde"
     private val MARK_NOW = "Tocá ahora para que empiece acá"
 
     private enum class Mode { NONE, PLAY, SOLO, MARK, EAR, VIDEO_EAR }
@@ -608,8 +721,14 @@ class TracksActivity : AppCompatActivity() {
     private var playStartedAt = 0L
     private var markTarget: Track? = null
 
-    private fun mixFor(solo: Track? = null, without: Track? = null): Pcm =
-        Mixer.mix(tracks.filter { it !== without }, stickerMs, videoStartMs, max(videoMs, 1), solo)
+    private fun mixFor(solo: Track? = null, without: Track? = null): Pcm {
+        val starts = VisualSequence.starts(clips)
+        return Mixer.mix(tracks.filter { it !== without }, stickerMs, solo) { t ->
+            val c = t.clip ?: return@mix null
+            val i = clips.indexOf(c)
+            if (i < 0) null else Mixer.Slot(starts[i], c.lengthMs, c.startMs, c.loopSpanMs)
+        }
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -620,25 +739,22 @@ class TracksActivity : AppCompatActivity() {
                 stopAll(); return
             }
             timeline?.playhead = pos
-            // Video más corto que el sticker: vuelve a empezar, como en el sticker.
-            player?.let { p ->
-                val span = min(stickerMs, videoMs - videoStartMs)
-                if (p.currentPosition >= videoStartMs + span || p.playbackState == Player.STATE_ENDED) { p.seekTo(videoStartMs); p.play() }
-            }
+            previewFrames?.let { f -> previewView?.setImageBitmap(f[(pos / PREVIEW_FRAME_MS).toInt().coerceIn(0, f.size - 1)]) }
             handler.postDelayed(this, 40)
         }
     }
 
     private fun togglePlay() {
         if (mode != Mode.NONE) { stopAll(); return }
-        if (visual == null && tracks.isEmpty()) { say("Primero elegí la imagen o agregá un sonido."); return }
+        if (clips.isEmpty() && tracks.isEmpty()) { say("Primero elegí la imagen o agregá un sonido."); return }
         play(solo = null, from = 0)
         if (mode == Mode.PLAY) playButton?.text = STOP_TEXT
     }
 
     private fun toggleSolo(t: Track) {
         if (mode != Mode.NONE) { stopAll(); return }
-        play(solo = t, from = if (t.followsVideo) 0 else min(t.atMs, max(0, stickerMs - 100)), m = Mode.SOLO)
+        val from = t.clip?.let { c -> VisualSequence.starts(clips).getOrElse(clips.indexOf(c)) { 0 } } ?: t.atMs
+        play(solo = t, from = min(from, max(0, stickerMs - 100)), m = Mode.SOLO)
         if (mode == Mode.SOLO) soloButton?.text = STOP_TEXT
     }
 
@@ -656,12 +772,6 @@ class TracksActivity : AppCompatActivity() {
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(n * 2)
             .build().also { it.write(pcm.samples, startSample, n) }
-        player?.let { p ->
-            val span = max(1, min(stickerMs, videoMs - videoStartMs))
-            p.volume = 0f; p.seekTo(videoStartMs + from % span); p.play()
-        }
-        if (player != null) poster?.visibility = View.GONE
-        (stickerView?.drawable as? AnimatedImageDrawable)?.start()
         audio?.play()
         mode = m; playFrom = from; playStartedAt = System.currentTimeMillis()
         handler.removeCallbacks(tick); handler.post(tick)
@@ -682,6 +792,11 @@ class TracksActivity : AppCompatActivity() {
         if (mode == Mode.MARK) markButton?.text = MARK_NOW
     }
 
+    private fun earPlay(f: File, fromMs: Long) {
+        val p = earPlayer ?: ExoPlayer.Builder(this).build().also { earPlayer = it }
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(f))); p.prepare(); p.seekTo(fromMs); p.volume = 1f; p.play()
+    }
+
     /** Reproduce el archivo desde donde está el corte; al tocar de nuevo, el corte queda ahí. */
     private fun findCutByEar(t: Track, done: () -> Unit) {
         if (mode == Mode.EAR) {
@@ -693,27 +808,23 @@ class TracksActivity : AppCompatActivity() {
             return
         }
         stopAll()
-        val p = earPlayer ?: ExoPlayer.Builder(this).build().also { earPlayer = it }
-        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(t.file))); p.prepare(); p.seekTo(t.cutStartMs); p.volume = 1f; p.play()
+        earPlay(t.file, t.cutStartMs)
         mode = Mode.EAR
         earButton?.text = MARK_NOW
     }
 
-    /** Reproduce el video con su sonido; al tocar de nuevo, el sticker empieza ahí. */
-    private fun videoStartByEar(done: () -> Unit) {
-        val p = player ?: return
+    /** Reproduce el video con su sonido; al tocar de nuevo, la imagen empieza ahí. */
+    private fun clipStartByEar(c: Clip, done: () -> Unit) {
         if (mode == Mode.VIDEO_EAR) {
-            val pos = p.currentPosition
+            val pos = earPlayer?.currentPosition ?: c.startMs
             stopAll()
-            videoStartMs = (Math.round(pos / 100.0) * 100).coerceIn(0, max(0, videoMs - 500))
-            p.seekTo(videoStartMs)
+            c.startMs = (Math.round(pos / 100.0) * 100).coerceIn(0, max(0, c.sourceMs - MIN_CLIP))
             done()
-            say("Listo: el video empieza en ${Conversation.fmt(videoStartMs)}.")
+            say("Listo: toma el video desde ${Conversation.fmt(c.startMs)}.")
             return
         }
         stopAll()
-        p.volume = 1f; p.seekTo(videoStartMs); p.play()
-        poster?.visibility = View.GONE
+        earPlay(c.file, c.startMs)
         mode = Mode.VIDEO_EAR
         videoEarButton?.text = MARK_NOW
     }
@@ -724,10 +835,8 @@ class TracksActivity : AppCompatActivity() {
         audio?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
         audio = null
         earPlayer?.pause()
-        player?.let { it.pause(); it.volume = 0f; it.seekTo(videoStartMs) }
-        (stickerView?.drawable as? AnimatedImageDrawable)?.stop()
-        poster?.visibility = View.VISIBLE
         timeline?.playhead = -1
+        previewFrames?.firstOrNull()?.let { previewView?.setImageBitmap(it) }
         playButton?.text = PLAY_TEXT
         soloButton?.text = SOLO_TEXT
         markButton?.text = MARK_TEXT
@@ -760,7 +869,7 @@ class TracksActivity : AppCompatActivity() {
         Regex("intento (\\d+)").find(msg)?.let { return minOf(80, 60 + 4 * it.groupValues[1].toInt()) }
         return when {
             msg.startsWith("Preparando la imagen") -> 12
-            msg.startsWith("Achicando") -> 40
+            msg.startsWith("Leyendo el") -> 30
             msg.startsWith("Preparando el audio") -> 82
             else -> null
         }
@@ -768,21 +877,23 @@ class TracksActivity : AppCompatActivity() {
 
     private fun send() {
         if (sending) return
-        val v = visual ?: run { sendStatus?.text = "Primero elegí la imagen: tocá la tarjeta «Imagen»."; return }
+        if (clips.isEmpty()) { sendStatus?.text = "Primero elegí la imagen: tocá «Elegir la imagen»."; return }
         if (tracks.isEmpty()) { sendStatus?.text = "Agregá al menos un sonido."; return }
         val testBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!BotEngine.isLinked && !testBuild) { sendStatus?.text = "Primero vinculá tu WhatsApp en la pantalla principal."; return }
         stopAll()
         sending = true; sendButton?.isEnabled = false; sendButton?.text = "Mandando…"
         showProgress("Mezclando los sonidos…", 5)
+        val list = clips.toList()
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     val progress: (String) -> Unit = { msg -> runOnUiThread { showProgress(msg, percentFor(msg)) } }
-                    val st = StickerMaker.makeWithPcm(v, mixFor(), work, videoStartMs, progress = progress)
+                    val st = StickerMaker.makeSequence(list, mixFor(), work, progress)
                     runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
                     BotEngine.sendSticker(st)
                 }
+                if (fromProcess) BotEngine.finishProcessInApp()
                 showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)
             } catch (e: Exception) {
                 sendProgress?.visibility = View.GONE
@@ -820,14 +931,19 @@ class TracksActivity : AppCompatActivity() {
             paint.color = context.themeColor(M.attr.colorSurfaceContainerHighest)
             c.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), 12f, 12f, paint)
             var y = gap
-            paint.color = Palette.VIOLETA
-            if (visual != null) c.drawRoundRect(RectF(0f, y, w, y + rowH), 8f, 8f, paint)
+            val starts = VisualSequence.starts(clips)
+            clips.forEachIndexed { i, clip ->
+                paint.color = if (i % 2 == 0) Palette.VIOLETA else 0xFF9C7BD6.toInt()
+                c.drawRoundRect(RectF(x(starts[i]) + 1, y, x(starts[i] + clip.lengthMs) - 1, y + rowH), 8f, 8f, paint)
+            }
             y += rowH + gap
             tracks.forEachIndexed { i, t ->
                 paint.color = colors[i % colors.size]
                 paint.alpha = if (t.volume == 0) 70 else 255
-                val start = if (t.followsVideo) 0 else t.atMs
-                val end = if (t.followsVideo) stickerMs else t.endMs(stickerMs)
+                val cl = t.clip
+                val (start, end) = if (cl != null) {
+                    val k = clips.indexOf(cl); if (k < 0) 0L to 0L else starts[k] to starts[k] + cl.lengthMs
+                } else t.atMs to t.endMs(stickerMs)
                 if (end > start) c.drawRoundRect(RectF(x(start), y, x(end), y + rowH), 8f, 8f, paint)
                 paint.alpha = 255
                 y += rowH + gap

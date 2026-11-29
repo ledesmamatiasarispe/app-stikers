@@ -119,7 +119,11 @@ class MainActivity : AppCompatActivity() {
         BotEngine.currentProcess(this)?.let { p ->
             page.colorCard("✏️", if (p.active) "Editar el proceso actual" else "Editar el último sticker",
                 p.summary + if (p.active) " El bot está esperando tu respuesta en el chat." else "", Palette.TURQUESA) {
-                beforeAction { startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_PROCESO, true)) }
+                beforeAction {
+                    // Con varias cosas juntas, se abre el editor de pistas (el simple maneja una sola imagen y un sonido).
+                    val target = if (p.extras.isNotEmpty()) TracksActivity::class.java else EditorActivity::class.java
+                    startActivity(Intent(this, target).putExtra(EditorActivity.EXTRA_PROCESO, true))
+                }
             }
         }
         page.colorCard("🎬", "Editor de stickers", "Elegí un video, GIF o foto, ponele sonido y mandalo como sticker.", Palette.VIOLETA) {

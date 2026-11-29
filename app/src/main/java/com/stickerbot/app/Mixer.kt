@@ -27,6 +27,9 @@ class Track(
     var loop = false
     var volume = 100
 
+    /** Si es el sonido de un video de la secuencia: ese video (suena solo mientras se ve). */
+    var clip: Clip? = null
+
     /** Sonido completo del archivo, decodificado una sola vez. */
     var pcm: Pcm? = null
 
@@ -41,12 +44,19 @@ object Mixer {
     /** Más de esto no se decodifica (una canción entera de 10 minutos ocupa ~57 MB). */
     const val MAX_SOURCE_MS = 10 * 60 * 1000L
 
+    /** Lugar de un sonido pegado a una imagen: entra en [atMs], dura [lengthMs], toma desde [sourceStartMs] y repite cada [loopSpanMs]. */
+    class Slot(val atMs: Long, val lengthMs: Long, val sourceStartMs: Long, val loopSpanMs: Long)
+
     /**
      * Mezcla las pistas en un sonido de [stickerMs]. Para la pista del video, el corte sigue a la imagen:
      * empieza en [videoStartMs] (y si el video es más corto que el sticker, se repite como la imagen).
      * [solo]: si no es null, solo suena esa pista.
      */
-    fun mix(tracks: List<Track>, stickerMs: Long, videoStartMs: Long, videoMs: Long, solo: Track? = null): Pcm {
+    fun mix(tracks: List<Track>, stickerMs: Long, videoStartMs: Long, videoMs: Long, solo: Track? = null): Pcm =
+        mix(tracks, stickerMs, solo) { Slot(0, stickerMs, videoStartMs, max(1, min(stickerMs, videoMs - videoStartMs))) }
+
+    /** Igual, pero cada sonido pegado a una imagen dice su lugar con [slotOf]. */
+    fun mix(tracks: List<Track>, stickerMs: Long, solo: Track? = null, slotOf: (Track) -> Slot?): Pcm {
         val n = (stickerMs * Pcm.RATE / 1000).toInt()
         val acc = IntArray(n)
         for (t in tracks) {
@@ -55,11 +65,14 @@ object Mixer {
             if (src.isEmpty() || t.volume == 0) continue
             val gain = t.volume / 100.0
             if (t.followsVideo) {
-                // Pegado a la imagen: mismo corte y misma repetición que el video.
-                val from = (videoStartMs * Pcm.RATE / 1000).toInt()
-                val span = (max(1, min(stickerMs, videoMs - videoStartMs)) * Pcm.RATE / 1000).toInt().coerceAtLeast(1)
-                for (i in 0 until n) {
-                    val j = from + i % span
+                // Pegado a la imagen: suena mientras se ve, con el mismo corte y la misma repetición que el video.
+                val slot = slotOf(t) ?: continue
+                val from = (slot.sourceStartMs * Pcm.RATE / 1000).toInt()
+                val span = (slot.loopSpanMs * Pcm.RATE / 1000).toInt().coerceAtLeast(1)
+                val at = (slot.atMs * Pcm.RATE / 1000).toInt().coerceIn(0, n)
+                val end = min(n.toLong(), (slot.atMs + slot.lengthMs) * Pcm.RATE / 1000).toInt()
+                for (i in at until end) {
+                    val j = from + (i - at) % span
                     if (j < src.size) acc[i] += (src[j] * gain).roundToInt()
                 }
                 continue

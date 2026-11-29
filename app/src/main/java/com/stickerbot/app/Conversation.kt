@@ -42,6 +42,8 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
         var cutStart = 0L
         var cutLength = MAX
         var adjustTold = false
+        var made = false // ya salió un sticker: lo que llegue después empieza otro proceso
+        val extras = ArrayList<Pair<String, File>>() // lo demás que mandó en este proceso
         var lastActivity = System.currentTimeMillis()
     }
 
@@ -50,6 +52,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
     companion object {
         const val MAX = StickerMaker.MAX_MS
         const val MAX_MANY = 10
+        const val MAX_EXTRAS = 12
         const val SESSION_MS = 15 * 60 * 1000L
         private const val SHORT = MAX - 400
         private const val LONG = MAX + 400
@@ -62,6 +65,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             "• un sticker.",
             "Después te pregunto qué sonido ponerle y cómo usarlo. Respondé siempre con el número de la opción.",
             "Atajo: cuando te pida un sonido, podés mandarme directamente el audio o la nota de voz.",
+            "Si mandás varios videos, stickers o audios seguidos, el primero es el principal y los demás quedan juntos para combinarlos en el editor de la app.",
             "Cada sticker dura como máximo 5 segundos.",
             "Escribí cancelar para empezar de nuevo.",
         ).joinToString("\n")
@@ -174,8 +178,9 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             }
             if (snd != null && (start > 0 || length < MAX)) parts += "desde el segundo ${fmt(start).removeSuffix(" segundos").removeSuffix(" segundo")}, dura ${fmt(length)}"
             if (repeat) parts += "repetido"
+            if (ss.extras.isNotEmpty()) parts += "y ${ss.extras.size} ${if (ss.extras.size == 1) "cosa más" else "cosas más"} para combinar"
             ProcessStore.save(processDir, ss.kind, ss.visual, ss.visualHasSound, snd?.own == true, snd?.file,
-                snd?.ms ?: 0, start, length, repeat, parts.joinToString(", ") + ".", active = true)
+                snd?.ms ?: 0, start, length, repeat, parts.joinToString(", ") + ".", active = true, extras = ss.extras)
         } catch (e: Exception) { io.log("No pude guardar el proceso: ${e.message}") }
     }
 
@@ -209,6 +214,12 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
             }
             if (!audible(f)) { io.reply("Ese video no tiene sonido. Mandame otro. $CANCEL_HINT"); return }
             useSound(cur, Sound(f, Audio.durationMs(f), fromVideo = true)); return
+        }
+
+        // Mientras no salió el sticker, lo que llega se suma al proceso (el primero sigue siendo el principal).
+        if (cur != null && !cur.made && (m.kind == "video" || m.kind == "sticker" || link != null ||
+                    (m.kind == "audio" && cur.sound != null))) {
+            addExtra(cur, m, link); return
         }
 
         // Video o link nuevo.
@@ -307,6 +318,26 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
         }
     }
 
+    private fun addExtra(ss: Session, m: Incoming, link: String?) {
+        if (ss.extras.size >= MAX_EXTRAS) {
+            io.reply("Ya junté ${ss.extras.size + 1} cosas en este proceso, que es el máximo. Seguí con la pregunta de antes, o escribí cancelar para empezar de nuevo."); return
+        }
+        val kind = when { m.kind == "sticker" -> "sticker"; m.kind == "audio" -> "audio"; else -> "video" }
+        val f = File(ss.work, "extra-${ss.extras.size}-${System.nanoTime()}")
+        try {
+            if (kind == "video") fetchVideo(m, link, f) else io.download(m.id, f)
+        } catch (e: Exception) {
+            io.log("Error: ${e.message}")
+            io.reply("No pude abrir eso que mandaste. Mandámelo de nuevo. $CANCEL_HINT"); return
+        }
+        ss.extras += kind to f
+        snapshot(ss)
+        val what = when (kind) { "sticker" -> "el sticker"; "audio" -> "el audio"; else -> "el video" }
+        val n = ss.extras.size + 1
+        io.reply("Sumé $what al proceso. Ya van $n cosas: para combinarlas, cambiar el orden o la duración, abrí «Editar el proceso actual» en la app. " +
+            "Acá sigo con la primera: respondé la pregunta de antes.")
+    }
+
     // ---------- Pasos ----------
 
     private fun soundOptions(ss: Session): List<Opt> = buildList {
@@ -353,6 +384,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
         try {
             val st = StickerMaker.make(ss.visual, ss.sound!!.file, ss.work, start, length, repeat)
             io.sendSticker(st)
+            ss.made = true
             snapshot(ss, start, length, repeat)
             io.log("Sticker enviado (${st.seconds} s)")
         } catch (e: Exception) {
@@ -376,6 +408,7 @@ class Conversation(private val io: IO, private val workRoot: File, private val p
     private fun buildMany(ss: Session) {
         val total = min(MAX_MANY, countParts(ss.sound!!.ms))
         io.reply("Hago $total stickers. Te los mando en orden.")
+        ss.made = true
         val skipped = ArrayList<Int>()
         for (i in 0 until total) {
             try { io.sendSticker(StickerMaker.make(ss.visual, ss.sound!!.file, ss.work, i * MAX, MAX)) }

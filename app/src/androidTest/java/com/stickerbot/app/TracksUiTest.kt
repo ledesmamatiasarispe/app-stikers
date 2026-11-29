@@ -1,5 +1,6 @@
 package com.stickerbot.app
 
+import android.content.Intent
 import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -10,7 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Recorre el editor de pistas: inicio, agregar el sonido del video, abrir un sonido, marcar de oído, volver. */
+/** Recorre el editor de pistas: imágenes, sonidos, de oído, orden y abrir un proceso del chat con varias cosas. */
 @RunWith(AndroidJUnit4::class)
 class TracksUiTest {
     private val ins = InstrumentationRegistry.getInstrumentation()
@@ -51,7 +52,7 @@ class TracksUiTest {
             ownSound = false, sound = asset("audio.m4a"), soundStart = 0, repeat = false)
         ActivityScenario.launch<TracksActivity>(intent).use { s ->
             Thread.sleep(4000)
-            has(s, "^Editor de pistas$"); has(s, "^Imagen$"); has(s, "^Sonido 1: sonido elegido$"); has(s, "^Agregar un sonido$")
+            has(s, "^Editor de pistas$"); has(s, "^Imagen 1: Video$"); has(s, "^Sonido 1: sonido elegido$"); has(s, "^Agregar un sonido$")
             shot("pistas-inicio")
             click(s, "Escuchar cómo queda"); Thread.sleep(800); has(s, "Parar"); click(s, "Parar")
 
@@ -61,9 +62,8 @@ class TracksUiTest {
             has(s, "^Sonido del video$"); has(s, "Suena junto con la imagen")
             click(s, "Listo, volver"); Thread.sleep(500)
 
-            click(s, "Sonido 2: sonido elegido"); Thread.sleep(500)
+            click(s, "Sonido 1: sonido elegido"); Thread.sleep(500)
             has(s, "¿Cuándo empieza a sonar\\?"); has(s, "¿Cuánto suena\\?")
-            shot("pistas-sonido")
             click(s, "Elegir de oído cuándo empieza"); Thread.sleep(1500)
             click(s, "Tocá ahora para que empiece acá"); Thread.sleep(300)
             has(s, "Listo: empieza en 1,[3-9] segundos|Listo: empieza en 2 segundos")
@@ -71,11 +71,45 @@ class TracksUiTest {
             click(s, "Listo, volver"); Thread.sleep(500)
             has(s, "Empieza en 1,[3-9] segundos.*repitiéndose|Empieza en 2 segundos.*repitiéndose")
 
-            click(s, "Imagen"); Thread.sleep(500)
-            has(s, "¿Desde dónde empieza el video\\?")
+            click(s, "Imagen 1: Video"); Thread.sleep(500)
+            has(s, "¿Desde dónde del video\\?"); has(s, "¿Cuánto dura\\?")
             s.onActivity { it.onBackPressedDispatcher.onBackPressed() }; Thread.sleep(500)
-            has(s, "^Pistas$")
-            shot("pistas-final")
+            has(s, "^Sonidos$")
+        }
+    }
+
+    /** Un proceso del chat con video + sticker + video + audio se abre entero, y el orden se puede cambiar. */
+    @Test fun procesoConVariasCosas() {
+        val assets = ins.context.assets
+        val io = object : Conversation.IO {
+            override fun reply(text: String) {}
+            override fun sendSticker(s: SoundSticker) {}
+            override fun download(id: String, dest: File) { assets.open(id).use { i -> dest.outputStream().use { i.copyTo(it) } } }
+            override fun downloadLink(url: String, dest: File) = error("sin red")
+            override fun log(msg: String) {}
+        }
+        val dir = BotEngine.processDir(ctx).apply { deleteRecursively() }
+        val c = Conversation(io, File(ctx.cacheDir, "bot-ui").apply { mkdirs() }, dir)
+        fun say(kind: String, id: String) {
+            val m = if (kind == "texto") Conversation.Incoming(kind, "x", id) else Conversation.Incoming(kind, id, "")
+            if (c.wants(m)) c.handle(m)
+        }
+        say("video", "video.mp4"); say("sticker", "corto.webp"); say("texto", "2"); say("audio", "largo.m4a")   // largo: el bot pregunta qué parte, todavía no sale el sticker
+        say("audio", "audio.m4a")   // se suma
+        val intent = Intent(ctx, TracksActivity::class.java).putExtra(TracksActivity.EXTRA_PROCESO, true)
+        ActivityScenario.launch<TracksActivity>(intent).use { s ->
+            Thread.sleep(6000)
+            has(s, "Tenés 2 imágenes y")
+            has(s, "^Imagen 1: Video$"); has(s, "^Imagen 2: Sticker")
+            has(s, "^Sonido 1: sonido elegido$"); has(s, "^Sonido 2: audio")
+            has(s, "El sticker dura .* la suma de las imágenes")
+            shot("pistas-proceso")
+            click(s, "Imagen 2: Sticker"); Thread.sleep(500)
+            click(s, "Pasar antes"); Thread.sleep(500)
+            has(s, "^Imagen 1: Sticker"); has(s, "Se ve desde 0 segundos")
+            click(s, "Listo, volver"); Thread.sleep(500)
+            has(s, "^Imagen 2: Video$")
+            click(s, "Escuchar cómo queda"); Thread.sleep(1500); click(s, "Parar")
         }
     }
 }

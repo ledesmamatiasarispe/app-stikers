@@ -288,6 +288,10 @@ class EditorActivity : AppCompatActivity() {
         editorBox.secondary("🎚️ Abrir en el editor de pistas") {
             stopPreview()
             val v = visual ?: return@secondary
+            // Si es el proceso del bot con varias cosas, el editor de pistas lo abre entero.
+            if (fromProcess && BotEngine.currentProcess(this)?.extras?.isNotEmpty() == true) {
+                startActivity(Intent(this, TracksActivity::class.java).putExtra(TracksActivity.EXTRA_PROCESO, true)); return@secondary
+            }
             startActivity(TracksActivity.intentFrom(this, v, kind == Kind.STICKER, startMs, lengthMs,
                 ownSound = !useOtherSound, sound = otherSound, soundStart = soundStartMs,
                 repeat = otherSoundMs - soundStartMs < lengthMs))

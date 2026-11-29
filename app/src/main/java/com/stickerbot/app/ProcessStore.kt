@@ -22,6 +22,8 @@ class Proceso(
     val summary: String,
     val active: Boolean,         // true: el bot todavía está esperando una respuesta
     val updatedAt: Long,
+    /** Lo demás que el usuario mandó en el mismo proceso, en orden: ("video" | "sticker" | "audio", archivo). */
+    val extras: List<Pair<String, File>> = emptyList(),
 )
 
 object ProcessStore {
@@ -39,16 +41,21 @@ object ProcessStore {
 
     @Synchronized
     fun save(dir: File, kind: String, visual: File, visualHasSound: Boolean, ownSound: Boolean, sound: File?,
-             soundMs: Long, start: Long, length: Long, repeat: Boolean, summary: String, active: Boolean) {
+             soundMs: Long, start: Long, length: Long, repeat: Boolean, summary: String, active: Boolean,
+             extras: List<Pair<String, File>> = emptyList()) {
         dir.mkdirs()
         val v = place(visual, dir, if (kind == "sticker") "visual.webp" else "visual.mp4")
         val s = sound?.let { place(it, dir, "sonido") }
         if (s == null) File(dir, "sonido").delete()
+        val ex = org.json.JSONArray()
+        extras.forEachIndexed { i, (kind, f) -> ex.put(JSONObject().put("kind", kind).put("file", place(f, dir, "extra-$i").name)) }
+        dir.listFiles()?.filter { it.name.startsWith("extra-") && (it.name.removePrefix("extra-").toIntOrNull() ?: 0) >= extras.size }?.forEach { it.delete() }
         val j = JSONObject()
             .put("kind", kind).put("visual", v.name).put("visualHasSound", visualHasSound)
             .put("ownSound", ownSound).put("sound", s?.name ?: "").put("soundMs", soundMs)
             .put("start", start).put("length", length).put("repeat", repeat)
             .put("summary", summary).put("active", active).put("updatedAt", System.currentTimeMillis())
+            .put("extras", ex)
         File(dir, META).writeText(j.toString())
     }
 
@@ -78,6 +85,12 @@ object ProcessStore {
                 soundMs = j.optLong("soundMs"), start = j.optLong("start"), length = j.optLong("length", StickerMaker.MAX_MS),
                 repeat = j.optBoolean("repeat"), summary = j.optString("summary"), active = j.optBoolean("active"),
                 updatedAt = j.getLong("updatedAt"),
+                extras = j.optJSONArray("extras")?.let { a ->
+                    (0 until a.length()).mapNotNull { i ->
+                        val o = a.getJSONObject(i)
+                        File(dir, o.getString("file")).takeIf { it.exists() }?.let { o.getString("kind") to it }
+                    }
+                } ?: emptyList(),
             )
         } catch (e: Exception) { null }
     }

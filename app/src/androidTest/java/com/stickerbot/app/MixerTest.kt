@@ -67,4 +67,27 @@ class MixerTest {
         assertTrue(s.webp.length() in 1..500 * 1024)
         assertTrue(Audio.durationMs(s.ogg) in 4200..4800)
     }
+
+    @Test fun secuenciaDeImagenesConSuSonido() {
+        fun asset(name: String) = File(work, name).also { f ->
+            InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { i -> f.outputStream().use { i.copyTo(it) } } }
+        val video = Clip.from(asset("video.mp4")).apply { startMs = 1000; lengthMs = 2000 }
+        val gif = Clip.from(asset("anim.gif")).apply { lengthMs = 1500 }
+        val foto = Clip.from(asset("foto.png")).apply { lengthMs = 1000 }
+        assertEquals(Clip.Type.VIDEO, video.type); assertEquals(Clip.Type.GIF, gif.type); assertEquals(Clip.Type.STILL, foto.type)
+        val clips = listOf(gif, video, foto) // el video en el medio: su sonido suena de 1,5 a 3,5 s
+        val starts = VisualSequence.starts(clips)
+        assertEquals(1500, starts[1])
+        val t = Track("v", video.file, Audio.durationMs(video.file), followsVideo = true).apply { clip = video; pcm = Audio.decode(video.file) }
+        val mix = Mixer.mix(listOf(t), 4500) { tr -> tr.clip?.let { c -> val i = clips.indexOf(c); Mixer.Slot(starts[i], c.lengthMs, c.startMs, c.loopSpanMs) } }
+        fun loud(fromMs: Long, toMs: Long) = (fromMs * 48 until toMs * 48).count { kotlin.math.abs(mix.samples[it.toInt()].toInt()) > 300 }
+        assertEquals(0, loud(0, 1500)); assertEquals(0, loud(3500, 4500)); assertTrue(loud(1500, 3500) > 1000)
+        val frames = VisualSequence.frames(clips, 4500, 100, 64)
+        assertEquals(45, frames.size)
+        assertTrue(frames[0] !== frames[20] && frames[20] !== frames[40])
+        assertTrue(frames[36] === frames[44]) // la foto es el mismo cuadro
+        val s = StickerMaker.makeSequence(clips, mix, work)
+        assertTrue(s.webp.length() in 1..500 * 1024)
+        assertTrue(Audio.durationMs(s.ogg) in 4200..4800)
+    }
 }
