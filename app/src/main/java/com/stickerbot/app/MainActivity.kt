@@ -125,6 +125,9 @@ class MainActivity : AppCompatActivity() {
         page.colorCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.", Palette.VIOLETA) {
             beforeAction { startActivity(Intent(this, EditorActivity::class.java)) }
         }
+        page.colorCard("🎚️", "Editor de pistas", "Video y varios sonidos juntos: movés cada sonido al momento justo, con volumen y repetición.", Palette.ROSA) {
+            beforeAction { startActivity(Intent(this, TracksActivity::class.java)) }
+        }
         page.colorCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.", Palette.AZUL) { beforeAction { show(Screen.AYUDA) } }
         page.colorCard("🔄", "Buscar actualizaciones", "Versión instalada: ${Updater.currentVersionName(this)}.", Palette.NARANJA) { checkUpdates() }
         updateStatus = page.live()

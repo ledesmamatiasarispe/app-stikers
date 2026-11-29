@@ -59,6 +59,19 @@ object StickerMaker {
         if (Audio.isSilent(raw)) throw StickerException(
             if (start > 0) "Desde ahí el sonido es puro silencio." else "Ese sonido es puro silencio al principio.")
         val pcm = Audio.fit(raw, dur, repeat)
+        val vStart = visualStartMs ?: if (sound == null) start else 0
+        val vLen = visualLengthMs ?: if (sound == null) dur else Long.MAX_VALUE
+        return makeWithPcm(visual, pcm, work, vStart, vLen, progress)
+    }
+
+    /**
+     * Arma el sticker con un sonido ya preparado (por ejemplo, la mezcla del editor de pistas).
+     * La duración del sticker es la del sonido. visualStartMs / visualLengthMs: qué parte del video mostrar.
+     */
+    fun makeWithPcm(visual: File, pcm: Pcm, work: File, visualStartMs: Long = 0, visualLengthMs: Long = Long.MAX_VALUE,
+                    progress: (String) -> Unit = {}): SoundSticker {
+        val dur = pcm.durationMs.coerceIn(300, MAX_MS)
+        if (Audio.isSilent(pcm)) throw StickerException("La mezcla es puro silencio. Revisá el volumen de las pistas.")
 
         progress("Preparando la imagen")
         val webpBytes = when (kindOf(visual)) {
@@ -70,11 +83,8 @@ object StickerMaker {
                 encode(List(count) { sq }, 500, progress)
             }
             Kind.VIDEO -> {
-                // Con su propio sonido, la imagen se corta en el mismo punto que el sonido.
-                // Con otro sonido, se usa la parte de video pedida (o desde el principio) y se repite.
-                val vStart = visualStartMs ?: if (sound == null) start else 0
-                val vLen = visualLengthMs ?: if (sound == null) dur else Long.MAX_VALUE
-                encode(videoFrames(visual, vStart, dur, loopLength = vLen, progress), frameMs(dur), progress)
+                // La parte de video pedida; si es más corta que el sonido, se repite.
+                encode(videoFrames(visual, visualStartMs, dur, loopLength = visualLengthMs, progress), frameMs(dur), progress)
             }
         }
         val webp = File(work, "sticker-${System.nanoTime()}.webp").apply { writeBytes(webpBytes) }

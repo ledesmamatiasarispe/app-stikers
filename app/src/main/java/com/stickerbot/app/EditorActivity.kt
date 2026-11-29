@@ -225,7 +225,7 @@ class EditorActivity : AppCompatActivity() {
             p.seekTo(startMs)
             previewBox.addView(PlayerView(this).apply {
                 player = p; useController = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             })
         } else {
             val iv = ImageView(this).apply {
@@ -272,6 +272,15 @@ class EditorActivity : AppCompatActivity() {
         soundLabel = editorBox.body("", muted = true)
         soundStartBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         editorBox.addView(soundStartBox)
+
+        // Pasar al editor de pistas con lo que hay ahora
+        editorBox.secondary("🎚️ Abrir en el editor de pistas") {
+            stopPreview()
+            val v = visual ?: return@secondary
+            startActivity(TracksActivity.intentFrom(this, v, kind == Kind.STICKER, startMs, lengthMs,
+                ownSound = !useOtherSound, sound = otherSound, soundStart = soundStartMs,
+                repeat = otherSoundMs - soundStartMs < lengthMs))
+        }
 
         // Enviar
         editorBox.space(8)
