@@ -2,6 +2,9 @@ package com.stickerbot.app
 
 import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Arma un WebP animado (el formato de los stickers animados de WhatsApp)
@@ -10,40 +13,127 @@ import java.io.ByteArrayOutputStream
  */
 object AnimatedWebp {
 
-    fun encode(frames: List<Bitmap>, frameMs: Int, quality: Int): ByteArray {
+    /** Lado de los bloques que se comparan entre cuadros (par, para que las posiciones del WebP sean exactas). */
+    private const val BLOCK = 16
+    /** Diferencia máxima de un canal, y promedio por píxel, para que un bloque cuente como «no cambió». */
+    private const val MAX_DIFF = 28
+    private const val MEAN_DIFF = 5
+
+    private class Frame(val x: Int, val y: Int, val w: Int, val h: Int, val data: ByteArray, val blend: Boolean, var ms: Int)
+
+    /**
+     * Arma la animación guardando de cada cuadro solo los bloques que cambiaron respecto de lo que ya se ve
+     * (lo demás queda transparente y se mezcla con el cuadro anterior). Así un video con la cámara quieta
+     * entra en mucho menos peso. Los cuadros que no cambian nada alargan al anterior.
+     * delta = false guarda cada cuadro entero (como antes).
+     */
+    fun encode(frames: List<Bitmap>, frameMs: Int, quality: Int, delta: Boolean = true): ByteArray {
         val w = frames[0].width
         val h = frames[0].height
-        val body = ByteArrayOutputStream()
+        val bw = (w + BLOCK - 1) / BLOCK
+        val bh = (h + BLOCK - 1) / BLOCK
+        val shown = IntArray(w * h) // lo que se ve en pantalla hasta ahora (en colores originales)
+        val cur = IntArray(w * h)
+        val out = ArrayList<Frame>()
+        val changed = BooleanArray(bw * bh)
 
+        for ((n, frame) in frames.withIndex()) {
+            frame.getPixels(cur, 0, w, 0, 0, w, h)
+            if (n == 0 || !delta) {
+                out += Frame(0, 0, w, h, compress(frame, quality, opaque(cur)), false, frameMs)
+                System.arraycopy(cur, 0, shown, 0, cur.size)
+                continue
+            }
+            // Qué bloques cambiaron
+            var count = 0; var minX = bw; var minY = bh; var maxX = -1; var maxY = -1
+            for (by in 0 until bh) for (bx in 0 until bw) {
+                val c = blockChanged(cur, shown, w, h, bx, by)
+                changed[by * bw + bx] = c
+                if (c) { count++; minX = min(minX, bx); minY = min(minY, by); maxX = max(maxX, bx); maxY = max(maxY, by) }
+            }
+            if (count == 0) { out.last().ms += frameMs; continue } // igual al anterior: se alarga ese
+            val rx = minX * BLOCK; val ry = minY * BLOCK
+            val rw = min(w, (maxX + 1) * BLOCK) - rx; val rh = min(h, (maxY + 1) * BLOCK) - ry
+            // Mezclar solo sirve si lo que cambia es opaco; si no, el rectángulo reemplaza todo lo que hay debajo.
+            var changedOpaque = true
+            loop@ for (by in minY..maxY) for (bx in minX..maxX) if (changed[by * bw + bx]) {
+                for (yy in by * BLOCK until min(h, (by + 1) * BLOCK)) for (xx in bx * BLOCK until min(w, (bx + 1) * BLOCK))
+                    if (cur[yy * w + xx] ushr 24 != 0xff) { changedOpaque = false; break@loop }
+            }
+            val pix = IntArray(rw * rh)
+            val blend = changedOpaque && count < bw * bh * 85 / 100
+            for (yy in 0 until rh) for (xx in 0 until rw) {
+                val gx = rx + xx; val gy = ry + yy
+                val keep = blend && !changed[(gy / BLOCK) * bw + gx / BLOCK]
+                pix[yy * rw + xx] = if (keep) 0 else cur[gy * w + gx]
+            }
+            // Lo que pasa a verse
+            for (yy in 0 until rh) for (xx in 0 until rw) {
+                val gx = rx + xx; val gy = ry + yy
+                if (!blend || changed[(gy / BLOCK) * bw + gx / BLOCK]) shown[gy * w + gx] = cur[gy * w + gx]
+            }
+            val sub = Bitmap.createBitmap(pix, rw, rh, Bitmap.Config.ARGB_8888)
+            out += Frame(rx, ry, rw, rh, compress(sub, quality, !blend && opaque(pix)), blend, frameMs)
+            sub.recycle()
+        }
+
+        val body = ByteArrayOutputStream()
         val vp8x = ByteArray(10)
         vp8x[0] = (0x10 or 0x02).toByte() // tiene transparencia + es animación
         put24(vp8x, 4, w - 1)
         put24(vp8x, 7, h - 1)
         writeChunk(body, "VP8X", vp8x)
-
         writeChunk(body, "ANIM", ByteArray(6)) // fondo transparente, repetir siempre
-
-        for (frame in frames) {
-            val single = ByteArrayOutputStream()
-            frame.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, single)
-            val data = imageChunks(single.toByteArray())
+        for (f in out) {
             val anmf = ByteArrayOutputStream()
             val hdr = ByteArray(16)
-            put24(hdr, 6, w - 1)
-            put24(hdr, 9, h - 1)
-            put24(hdr, 12, frameMs)
-            hdr[15] = 0x02 // no mezclar con el cuadro anterior
+            put24(hdr, 0, f.x / 2)
+            put24(hdr, 3, f.y / 2)
+            put24(hdr, 6, f.w - 1)
+            put24(hdr, 9, f.h - 1)
+            put24(hdr, 12, f.ms)
+            hdr[15] = if (f.blend) 0x00 else 0x02 // 0 = mezclar con lo anterior, 2 = reemplazar
             anmf.write(hdr)
-            anmf.write(data)
+            anmf.write(f.data)
             writeChunk(body, "ANMF", anmf.toByteArray())
         }
+        val res = ByteArrayOutputStream()
+        res.write("RIFF".toByteArray())
+        writeLe32(res, 4 + body.size())
+        res.write("WEBP".toByteArray())
+        body.writeTo(res)
+        return res.toByteArray()
+    }
 
-        val out = ByteArrayOutputStream()
-        out.write("RIFF".toByteArray())
-        writeLe32(out, 4 + body.size())
-        out.write("WEBP".toByteArray())
-        body.writeTo(out)
-        return out.toByteArray()
+    private fun opaque(p: IntArray): Boolean { for (v in p) if (v ushr 24 != 0xff) return false; return true }
+
+    private fun compress(bmp: Bitmap, quality: Int, opaque: Boolean): ByteArray {
+        val b = if (opaque && bmp.hasAlpha()) bmp.copy(Bitmap.Config.ARGB_8888, true).apply { setHasAlpha(false) } else bmp
+        val single = ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, single)
+        if (b !== bmp) b.recycle()
+        return imageChunks(single.toByteArray())
+    }
+
+    private fun blockChanged(cur: IntArray, shown: IntArray, w: Int, h: Int, bx: Int, by: Int): Boolean {
+        var sum = 0L; var n = 0
+        for (y in by * BLOCK until min(h, (by + 1) * BLOCK)) {
+            var i = y * w + bx * BLOCK
+            val end = y * w + min(w, (bx + 1) * BLOCK)
+            while (i < end) {
+                val a = cur[i]; val b = shown[i]
+                if (a != b) {
+                    val da = abs((a ushr 24) - (b ushr 24))
+                    val dr = abs(((a shr 16) and 0xff) - ((b shr 16) and 0xff))
+                    val dg = abs(((a shr 8) and 0xff) - ((b shr 8) and 0xff))
+                    val db = abs((a and 0xff) - (b and 0xff))
+                    if (da > 0 || dr > MAX_DIFF || dg > MAX_DIFF || db > MAX_DIFF) return true
+                    sum += dr + dg + db
+                }
+                n++; i++
+            }
+        }
+        return sum > n.toLong() * MEAN_DIFF * 3
     }
 
     /** De un .webp de un solo cuadro, se queda con los bloques de imagen (ALPH, VP8, VP8L). */

@@ -17,14 +17,18 @@ class StickerException(msg: String) : Exception(msg)
 class SoundSticker(val webp: File, val ogg: File, val seconds: Long, val waveform: ByteArray)
 
 /**
- * Arma un sticker con sonido: WebP animado 512x512 (menos de 500 KB) + audio Ogg/Opus.
+ * Arma un sticker con sonido: WebP animado 512x512 (menos de ~1 MB) + audio Ogg/Opus.
  * La animación siempre se repite hasta cubrir el sonido (WhatsApp la corta al terminar).
  */
 object StickerMaker {
     const val SIZE = 512
     /** Probado en WhatsApp: el sonido suena hasta unos 5 minutos; se deja 1 minuto (decisión del usuario). */
     const val MAX_MS = 60_000L
-    private const val MAX_BYTES = 500 * 1024
+    /**
+     * Peso máximo de la imagen. El límite oficial de los paquetes es 500 KB, pero en la prueba real (2026-11-29)
+     * un sticker mandado al chat se movía con 973 KB y con 1,9 MB ya no (solo sonaba).
+     */
+    private const val MAX_BYTES = 960 * 1024
 
     enum class Kind { ANIMATED_WEBP, GIF, IMAGE, VIDEO }
 
@@ -101,14 +105,10 @@ object StickerMaker {
     }
 
     /**
-     * Cuánto dura cada cuadro. Hasta 5 s, 8 a 10 cuadros por segundo; en los más largos, unos 50 cuadros en total,
-     * porque la animación tiene que entrar en 500 KB (y en la memoria del teléfono).
+     * Cuánto dura cada cuadro: 10 por segundo hasta 12 s; en los más largos, unos 120 cuadros en total
+     * (por el peso y por la memoria del teléfono). 1 minuto → 2 cuadros por segundo.
      */
-    fun frameMs(durMs: Long): Int = when {
-        durMs <= 4000 -> 100
-        durMs <= 5000 -> 125
-        else -> max(125, (ceil(durMs / 50.0 / 10) * 10).toInt())
-    }
+    fun frameMs(durMs: Long): Int = max(100, (ceil(durMs / 120.0 / 10) * 10).toInt())
 
     /** Sticker de varias imágenes seguidas (editor de pistas) con un sonido ya mezclado. */
     fun makeSequence(clips: List<Clip>, pcm: Pcm, work: File, progress: (String) -> Unit = {}): SoundSticker {
@@ -199,7 +199,7 @@ object StickerMaker {
         return out
     }
 
-    /** Comprime probando calidades y salteando cuadros hasta que entre en 500 KB. */
+    /** Comprime probando calidades y salteando cuadros hasta que entre en el peso máximo. */
     private fun encode(frames: List<Bitmap>, frameMs: Int, progress: (String) -> Unit): ByteArray {
         val tries = listOf(1 to 75, 1 to 55, 1 to 40, 2 to 55, 2 to 35, 3 to 35, 3 to 20, 4 to 15)
         for ((n, t) in tries.withIndex()) {
@@ -207,6 +207,7 @@ object StickerMaker {
             if (n > 0) progress("Comprimiendo el sticker, intento ${n + 1}")
             val sel = frames.filterIndexed { i, _ -> i % skip == 0 }.let { if (it.size < 2) listOf(it[0], it[0]) else it }
             val b = AnimatedWebp.encode(sel, frameMs * skip, q)
+            android.util.Log.i("StickerMaker", "intento ${n + 1}: ${sel.size} cuadros, calidad $q, ${b.size / 1024} KB")
             if (b.size <= MAX_BYTES) return b
         }
         throw StickerException("El sticker quedó demasiado pesado. Probá con menos segundos.")

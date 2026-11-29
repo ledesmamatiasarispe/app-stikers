@@ -23,7 +23,7 @@ class MediaTest {
     private fun check(name: String, s: SoundSticker, wantSec: Long) {
         val b = s.webp.readBytes()
         Log.i("MediaTest", "$name: ${b.size / 1024} KB, anim ${WebpTools.durationMs(b)} ms, ogg ${s.ogg.length()} B, ${s.seconds} s, ogg dur ${Audio.durationMs(s.ogg)} ms")
-        assertTrue("$name pesa demasiado", b.size <= 500 * 1024)
+        assertTrue("$name pesa demasiado", b.size <= 960 * 1024)
         assertTrue("$name no es animado", WebpTools.isAnimated(b))
         assertTrue("$name animación corta", WebpTools.durationMs(b) >= s.seconds * 1000 - 600)
         assertTrue("$name ogg vacío", s.ogg.length() > 500)
@@ -45,6 +45,28 @@ class MediaTest {
             val fit = StickerMaker.toSquare(src, fit = true)
             assertEquals(0, android.graphics.Color.alpha(fit.getPixel(2, 2)))
         }
+    }
+
+    /** Guardar solo lo que cambia: al leerlo de vuelta, cada cuadro se ve igual que el original (más o menos). */
+    @Test fun cuadrosParcialesSeLeenBien() {
+        val base = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLUE) }
+        val frames = (0 until 12).map { i ->
+            base.copy(android.graphics.Bitmap.Config.ARGB_8888, true).also { b ->
+                android.graphics.Canvas(b).drawRect(40f * i, 200f, 40f * i + 60, 260f, android.graphics.Paint().apply { color = android.graphics.Color.YELLOW })
+            }
+        } + List(5) { base }  // cuadros iguales: se juntan
+        val full = AnimatedWebp.encode(frames, 100, 75, delta = false)
+        val part = AnimatedWebp.encode(frames, 100, 75)
+        Log.i("MediaTest", "parciales: entero ${full.size / 1024} KB, solo cambios ${part.size / 1024} KB")
+        assertTrue("no achicó", part.size * 3 < full.size)
+        assertEquals(1700, WebpTools.durationMs(part))
+        val back = WebpTools.decodeFrames(part)
+        // el cuadrado amarillo está donde tiene que estar en el cuadro 5, y no quedó rastro del cuadro 4
+        val f5 = back.runningFold(0) { a, f -> a + f.second }.let { st -> back[st.indexOfLast { it <= 500 }].first }
+        val y = f5.getPixel(40 * 5 + 30, 230); val old = f5.getPixel(40 * 4 + 10, 230)
+        assertTrue("falta el amarillo", android.graphics.Color.red(y) > 200 && android.graphics.Color.blue(y) < 80)
+        assertTrue("quedó un rastro", android.graphics.Color.blue(old) > 200 && android.graphics.Color.red(old) < 80)
+        assertEquals(255, android.graphics.Color.alpha(f5.getPixel(5, 5)))
     }
 
     @Test fun videoConSuSonido() = check("video", StickerMaker.make(asset("video.mp4"), null, work), 6)
