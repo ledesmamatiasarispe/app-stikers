@@ -33,6 +33,20 @@ class MediaTest {
         assertEquals("OggS", String(ogg))
     }
 
+    /** Una imagen vertical o apaisada llena todo el cuadrado (sin bordes vacíos). */
+    @Test fun imagenLlenaElCuadrado() {
+        for ((w, h) in listOf(90 to 160, 160 to 90)) {
+            val src = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            src.eraseColor(android.graphics.Color.RED)
+            val sq = StickerMaker.toSquare(src)
+            assertEquals(512, sq.width); assertEquals(512, sq.height)
+            for ((x, y) in listOf(2 to 2, 509 to 2, 2 to 509, 509 to 509, 256 to 256))
+                assertEquals("punto $x,$y de ${w}x$h", 255, android.graphics.Color.alpha(sq.getPixel(x, y)))
+            val fit = StickerMaker.toSquare(src, fit = true)
+            assertEquals(0, android.graphics.Color.alpha(fit.getPixel(2, 2)))
+        }
+    }
+
     @Test fun videoConSuSonido() = check("video", StickerMaker.make(asset("video.mp4"), null, work), 5)
     @Test fun videoDesdeSegundo2Por3() = check("video 2+3", StickerMaker.make(asset("video.mp4"), null, work, 2000, 3000), 3)
     @Test fun videoConAudioAparte() = check("video+audio", StickerMaker.make(asset("video.mp4"), asset("audio.m4a"), work), 5)

@@ -236,18 +236,20 @@ class EditorActivity : AppCompatActivity() {
             p.seekTo(startMs)
             previewBox.addView(PlayerView(this).apply {
                 player = p; useController = false
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             })
         } else {
             val iv = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
+                scaleType = ImageView.ScaleType.CENTER_CROP
                 contentDescription = "Vista previa del sticker"
                 setImageDrawable(ImageDecoder.decodeDrawable(ImageDecoder.createSource(visual!!)))
             }
             stickerView = iv
             previewBox.addView(iv)
         }
-        editorBox.addView(previewBox, LinearLayout.LayoutParams(MATCH, dp(260)).apply { topMargin = dp(12) })
+        // Cuadrada, recortada igual que el sticker.
+        editorBox.addView(previewBox, LinearLayout.LayoutParams(dp(260), dp(260)).apply { topMargin = dp(12); gravity = android.view.Gravity.CENTER_HORIZONTAL })
         prepareSoundPlayer()
         playButton = editorBox.secondary("Reproducir cómo va a quedar") { togglePlay() }
 

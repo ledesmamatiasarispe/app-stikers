@@ -176,10 +176,14 @@ object StickerMaker {
         return encode(out.map { it ?: fallback }, perFrame, progress)
     }
 
-    fun toSquare(src: Bitmap, size: Int = SIZE): Bitmap {
+    /**
+     * Lleva la imagen a un cuadrado de size x size. Llena todo el cuadrado (recorta lo que sobra a los costados
+     * o arriba y abajo, centrado) para que el sticker se vea grande; con fit = true entra entera con bordes transparentes.
+     */
+    fun toSquare(src: Bitmap, size: Int = SIZE, fit: Boolean = false): Bitmap {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val w = src.width.toFloat(); val h = src.height.toFloat()
-        val scale = min(size / w, size / h)
+        val scale = if (fit) min(size / w, size / h) else max(size / w, size / h)
         val dw = w * scale; val dh = h * scale
         val left = (size - dw) / 2; val top = (size - dh) / 2
         Canvas(out).drawBitmap(src, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
