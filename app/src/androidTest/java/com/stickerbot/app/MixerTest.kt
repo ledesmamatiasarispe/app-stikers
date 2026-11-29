@@ -64,7 +64,7 @@ class MixerTest {
         val mix = Mixer.mix(listOf(propio, extra), 4500, 1000, StickerMaker.videoDurationMs(video))
         val s = StickerMaker.makeWithPcm(video, mix, work, 1000)
         assertEquals(5, s.seconds) // 4,5 s se redondea a 5
-        assertTrue(s.webp.length() in 1..500 * 1024)
+        assertTrue(s.webp.length() in 1..StickerMaker.MAX_BYTES)
         assertTrue(Audio.durationMs(s.ogg) in 4200..4800)
     }
 
@@ -87,7 +87,7 @@ class MixerTest {
         assertTrue(frames[0] !== frames[20] && frames[20] !== frames[40])
         assertTrue(frames[36] === frames[44]) // la foto es el mismo cuadro
         val s = StickerMaker.makeSequence(clips, mix, work)
-        assertTrue(s.webp.length() in 1..500 * 1024)
+        assertTrue(s.webp.length() in 1..StickerMaker.MAX_BYTES)
         assertTrue(Audio.durationMs(s.ogg) in 4200..4800)
     }
 }

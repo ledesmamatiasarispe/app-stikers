@@ -19,28 +19,38 @@ object AnimatedWebp {
     private const val MAX_DIFF = 28
     private const val MEAN_DIFF = 5
 
-    private class Frame(val x: Int, val y: Int, val w: Int, val h: Int, val data: ByteArray, val blend: Boolean, var ms: Int)
+    /** Un pedazo de cuadro listo para comprimir: dónde va, si se mezcla con lo anterior y cuánto dura. */
+    class Patch(val x: Int, val y: Int, val bmp: Bitmap, val blend: Boolean, val opaque: Boolean, var ms: Int) {
+        val area get() = bmp.width * bmp.height
+    }
+
+    /** Arma y comprime en un paso (lo usan las pruebas). */
+    fun encode(frames: List<Bitmap>, frameMs: Int, quality: Int, delta: Boolean = true): ByteArray {
+        val p = plan(frames, frameMs, delta)
+        return try { build(p, frames[0].width, frames[0].height, quality) } finally { release(p) }
+    }
 
     /**
-     * Arma la animación guardando de cada cuadro solo los bloques que cambiaron respecto de lo que ya se ve
+     * Decide qué guardar de cada cuadro: solo los bloques que cambiaron respecto de lo que ya se ve
      * (lo demás queda transparente y se mezcla con el cuadro anterior). Así un video con la cámara quieta
      * entra en mucho menos peso. Los cuadros que no cambian nada alargan al anterior.
-     * delta = false guarda cada cuadro entero (como antes).
+     * No depende de la calidad: se arma una vez y se comprime con distintas calidades.
+     * delta = false guarda cada cuadro entero.
      */
-    fun encode(frames: List<Bitmap>, frameMs: Int, quality: Int, delta: Boolean = true): ByteArray {
+    fun plan(frames: List<Bitmap>, frameMs: Int, delta: Boolean = true): List<Patch> {
         val w = frames[0].width
         val h = frames[0].height
         val bw = (w + BLOCK - 1) / BLOCK
         val bh = (h + BLOCK - 1) / BLOCK
         val shown = IntArray(w * h) // lo que se ve en pantalla hasta ahora (en colores originales)
         val cur = IntArray(w * h)
-        val out = ArrayList<Frame>()
+        val out = ArrayList<Patch>()
         val changed = BooleanArray(bw * bh)
 
         for ((n, frame) in frames.withIndex()) {
             frame.getPixels(cur, 0, w, 0, 0, w, h)
             if (n == 0 || !delta) {
-                out += Frame(0, 0, w, h, compress(frame, quality, opaque(cur)), false, frameMs)
+                out += Patch(0, 0, Bitmap.createBitmap(cur, w, h, Bitmap.Config.ARGB_8888), false, opaque(cur), frameMs)
                 System.arraycopy(cur, 0, shown, 0, cur.size)
                 continue
             }
@@ -64,19 +74,29 @@ object AnimatedWebp {
             val blend = changedOpaque && count < bw * bh * 85 / 100
             for (yy in 0 until rh) for (xx in 0 until rw) {
                 val gx = rx + xx; val gy = ry + yy
-                val keep = blend && !changed[(gy / BLOCK) * bw + gx / BLOCK]
-                pix[yy * rw + xx] = if (keep) 0 else cur[gy * w + gx]
+                val take = !blend || changed[(gy / BLOCK) * bw + gx / BLOCK]
+                pix[yy * rw + xx] = if (take) cur[gy * w + gx] else 0
+                if (take) shown[gy * w + gx] = cur[gy * w + gx] // lo que pasa a verse
             }
-            // Lo que pasa a verse
-            for (yy in 0 until rh) for (xx in 0 until rw) {
-                val gx = rx + xx; val gy = ry + yy
-                if (!blend || changed[(gy / BLOCK) * bw + gx / BLOCK]) shown[gy * w + gx] = cur[gy * w + gx]
-            }
-            val sub = Bitmap.createBitmap(pix, rw, rh, Bitmap.Config.ARGB_8888)
-            out += Frame(rx, ry, rw, rh, compress(sub, quality, !blend && opaque(pix)), blend, frameMs)
-            sub.recycle()
+            out += Patch(rx, ry, Bitmap.createBitmap(pix, rw, rh, Bitmap.Config.ARGB_8888), blend, !blend && opaque(pix), frameMs)
         }
+        return out
+    }
 
+    fun release(p: List<Patch>) = p.forEach { it.bmp.recycle() }
+
+    /** Cuánto pesaría con esta calidad, comprimiendo solo una muestra de los pedazos (rápido). */
+    fun estimate(p: List<Patch>, quality: Int, sample: Int = 16): Long {
+        if (p.size <= sample) return p.sumOf { compress(it.bmp, quality, it.opaque).size.toLong() + 24 } + 30
+        val idx = (0 until sample).map { it * p.size / sample }.distinct()
+        val bytes = idx.sumOf { compress(p[it].bmp, quality, p[it].opaque).size.toLong() }
+        val area = idx.sumOf { p[it].area.toLong() }.coerceAtLeast(1)
+        val total = p.sumOf { it.area.toLong() }
+        return bytes * total / area + p.size * 24L + 30
+    }
+
+    /** Comprime los pedazos con esta calidad y arma el archivo. */
+    fun build(p: List<Patch>, w: Int, h: Int, quality: Int): ByteArray {
         val body = ByteArrayOutputStream()
         val vp8x = ByteArray(10)
         vp8x[0] = (0x10 or 0x02).toByte() // tiene transparencia + es animación
@@ -84,17 +104,17 @@ object AnimatedWebp {
         put24(vp8x, 7, h - 1)
         writeChunk(body, "VP8X", vp8x)
         writeChunk(body, "ANIM", ByteArray(6)) // fondo transparente, repetir siempre
-        for (f in out) {
+        for (f in p) {
             val anmf = ByteArrayOutputStream()
             val hdr = ByteArray(16)
             put24(hdr, 0, f.x / 2)
             put24(hdr, 3, f.y / 2)
-            put24(hdr, 6, f.w - 1)
-            put24(hdr, 9, f.h - 1)
+            put24(hdr, 6, f.bmp.width - 1)
+            put24(hdr, 9, f.bmp.height - 1)
             put24(hdr, 12, f.ms)
             hdr[15] = if (f.blend) 0x00 else 0x02 // 0 = mezclar con lo anterior, 2 = reemplazar
             anmf.write(hdr)
-            anmf.write(f.data)
+            anmf.write(compress(f.bmp, quality, f.opaque))
             writeChunk(body, "ANMF", anmf.toByteArray())
         }
         val res = ByteArrayOutputStream()

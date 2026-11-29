@@ -84,18 +84,12 @@ object VisualSequence {
             val idx = (0 until count).filter { clipOf[it] == ci }
             if (idx.isEmpty()) return@forEachIndexed
             when (clip.type) {
-                Clip.Type.VIDEO -> MediaMetadataRetriever().use { r ->
-                    r.setDataSource(clip.file.path)
+                Clip.Type.VIDEO -> {
                     val span = clip.loopSpanMs
-                    for (i in idx) {
-                        if (done % 10 == 0) progress("Leyendo las imágenes, cuadro ${done + 1} de $count")
-                        val us = (clip.startMs + localOf[i] % span).coerceAtMost(clip.sourceMs - 1) * 1000
-                        val f = r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, size * 3 / 2, size * 3 / 2)
-                            ?: r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
-                            ?: throw StickerException("No pude leer el video.")
-                        out[i] = StickerMaker.toSquare(f, size).also { f.recycle() }
-                        done++
-                    }
+                    val times = idx.map { i -> (clip.startMs + localOf[i] % span).coerceAtMost(clip.sourceMs - 1) }
+                    val fr = VideoReader.frames(clip.file, times, size) { progress(it) }
+                    idx.forEachIndexed { k, i -> out[i] = fr[k] }
+                    done += idx.size
                 }
                 Clip.Type.GIF -> {
                     val bytes = clip.file.readBytes()

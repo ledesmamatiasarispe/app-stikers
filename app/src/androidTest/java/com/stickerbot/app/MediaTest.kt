@@ -23,7 +23,7 @@ class MediaTest {
     private fun check(name: String, s: SoundSticker, wantSec: Long) {
         val b = s.webp.readBytes()
         Log.i("MediaTest", "$name: ${b.size / 1024} KB, anim ${WebpTools.durationMs(b)} ms, ogg ${s.ogg.length()} B, ${s.seconds} s, ogg dur ${Audio.durationMs(s.ogg)} ms")
-        assertTrue("$name pesa demasiado", b.size <= 960 * 1024)
+        assertTrue("$name pesa demasiado", b.size <= StickerMaker.MAX_BYTES)
         assertTrue("$name no es animado", WebpTools.isAnimated(b))
         assertTrue("$name animación corta", WebpTools.durationMs(b) >= s.seconds * 1000 - 600)
         assertTrue("$name ogg vacío", s.ogg.length() > 500)
@@ -67,6 +67,34 @@ class MediaTest {
         assertTrue("falta el amarillo", android.graphics.Color.red(y) > 200 && android.graphics.Color.blue(y) < 80)
         assertTrue("quedó un rastro", android.graphics.Color.blue(old) > 200 && android.graphics.Color.red(old) < 80)
         assertEquals(255, android.graphics.Color.alpha(f5.getPixel(5, 5)))
+    }
+
+    /** Video de 16 s con mucho movimiento (como el de TikTok que se veía comprimido): tiene que entrar con buena calidad. */
+    @Test fun videoMovidoDe16() = check("movido 16 s", StickerMaker.make(asset("movil.mp4"), null, work), 16)
+
+    /** Leer de corrido da los mismos cuadros que buscarlos uno por uno (y bastante más rápido). */
+    @Test fun lecturaDeCorridoIgualALaLenta() {
+        for (name in listOf("video.mp4", "movil.mp4")) {
+            val f = asset(name)
+            val times = listOf(0L, 1000, 2500, 2500, 4100, 5900)
+            val t0 = System.currentTimeMillis()
+            val a = VideoReader.sequential(f, times, 512) {}
+            val t1 = System.currentTimeMillis()
+            val b = VideoReader.slow(f, times, 512) {}
+            Log.i("MediaTest", "$name: de corrido ${t1 - t0} ms, lento ${System.currentTimeMillis() - t1} ms")
+            for (k in times.indices) {
+                var diff = 0L
+                for (y in 0 until 512 step 16) for (x in 0 until 512 step 16) {
+                    val p = a[k].getPixel(x, y); val q = b[k].getPixel(x, y)
+                    diff += Math.abs(android.graphics.Color.red(p) - android.graphics.Color.red(q)) +
+                        Math.abs(android.graphics.Color.green(p) - android.graphics.Color.green(q)) +
+                        Math.abs(android.graphics.Color.blue(p) - android.graphics.Color.blue(q))
+                }
+                val mean = diff / (32 * 32 * 3)
+                Log.i("MediaTest", "$name cuadro ${times[k]} ms: diferencia media $mean")
+                assertTrue("$name cuadro ${times[k]}: diferencia $mean", mean < 25)
+            }
+        }
     }
 
     @Test fun videoConSuSonido() = check("video", StickerMaker.make(asset("video.mp4"), null, work), 6)

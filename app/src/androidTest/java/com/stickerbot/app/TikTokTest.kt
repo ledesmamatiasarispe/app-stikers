@@ -19,6 +19,6 @@ class TikTokTest {
         assertTrue(f.length() > 100_000)
         assertTrue(Audio.hasAudio(f))
         val st = StickerMaker.make(f, null, ctx.cacheDir, 10_000, 3_000)
-        assertTrue(st.webp.length() in 1..500 * 1024)
+        assertTrue(st.webp.length() in 1..StickerMaker.MAX_BYTES)
     }
 }

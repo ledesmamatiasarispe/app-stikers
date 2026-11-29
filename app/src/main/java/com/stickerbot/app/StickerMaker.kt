@@ -28,7 +28,9 @@ object StickerMaker {
      * Peso máximo de la imagen. El límite oficial de los paquetes es 500 KB, pero en la prueba real (2026-11-29)
      * un sticker mandado al chat se movía con 973 KB y con 1,9 MB ya no (solo sonaba).
      */
-    private const val MAX_BYTES = 960 * 1024
+    const val MAX_BYTES = 960 * 1024
+    /** Más que esto casi no se nota y pesa mucho más. */
+    private const val MAX_QUALITY = 92
 
     enum class Kind { ANIMATED_WEBP, GIF, IMAGE, VIDEO }
 
@@ -94,7 +96,12 @@ object StickerMaker {
             }
             Kind.VIDEO -> {
                 // La parte de video pedida; si es más corta que el sonido, se repite.
-                encode(videoFrames(visual, visualStartMs, dur, loopLength = visualLengthMs, progress), frameMs(dur), progress)
+                val t0 = System.currentTimeMillis()
+                val fr = videoFrames(visual, visualStartMs, dur, loopLength = visualLengthMs, progress)
+                val t1 = System.currentTimeMillis()
+                encode(fr, frameMs(dur), progress).also {
+                    android.util.Log.i("StickerMaker", "leer video ${t1 - t0} ms, comprimir ${System.currentTimeMillis() - t1} ms")
+                }
             }
         }
         val webp = File(work, "sticker-${System.nanoTime()}.webp").apply { writeBytes(webpBytes) }
@@ -129,18 +136,8 @@ object StickerMaker {
         val span = min(loopLength, videoDur - startMs).coerceAtLeast(1)
         val step = frameMs(durMs)
         val count = max(1, (durMs / step).toInt())
-        return MediaMetadataRetriever().use { r ->
-            r.setDataSource(file.path)
-            List(count) { i ->
-                if (i % 10 == 0) progress("Leyendo el video, cuadro ${i + 1} de $count")
-                val t = (startMs + (i.toLong() * step) % span).coerceAtMost(videoDur - 1)
-                val us = t * 1000
-                val f = r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, 768, 768)
-                    ?: r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
-                    ?: throw StickerException("No pude leer el video.")
-                toSquare(f).also { f.recycle() }
-            }
-        }
+        val times = List(count) { i -> (startMs + (i.toLong() * step) % span).coerceAtMost(videoDur - 1) }
+        return VideoReader.frames(file, times, SIZE, progress)
     }
 
     private fun animatedSticker(bytes: ByteArray, durMs: Long, progress: (String) -> Unit): ByteArray {
@@ -199,16 +196,34 @@ object StickerMaker {
         return out
     }
 
-    /** Comprime probando calidades y salteando cuadros hasta que entre en el peso máximo. */
+    /**
+     * Lo más nítido que entre en el peso máximo: primero sube la calidad hasta llenar el peso con todos los cuadros;
+     * si ni así entra con buena calidad, saca cuadros de a poco (cada nivel deja bajar un poco más la calidad).
+     */
     private fun encode(frames: List<Bitmap>, frameMs: Int, progress: (String) -> Unit): ByteArray {
-        val tries = listOf(1 to 75, 1 to 55, 1 to 40, 2 to 55, 2 to 35, 3 to 35, 3 to 20, 4 to 15)
-        for ((n, t) in tries.withIndex()) {
-            val (skip, q) = t
-            if (n > 0) progress("Comprimiendo el sticker, intento ${n + 1}")
+        val w = frames[0].width; val h = frames[0].height
+        // (cada cuántos cuadros se toma uno, calidad mínima aceptable en ese nivel)
+        val levels = listOf(1 to 60, 2 to 50, 3 to 42, 4 to 35, 6 to 25, 8 to 10)
+        val qualities = (MAX_QUALITY downTo 10 step 5).toList()
+        for ((li, level) in levels.withIndex()) {
+            val (skip, floor) = level
+            val last = li == levels.lastIndex
             val sel = frames.filterIndexed { i, _ -> i % skip == 0 }.let { if (it.size < 2) listOf(it[0], it[0]) else it }
-            val b = AnimatedWebp.encode(sel, frameMs * skip, q)
-            android.util.Log.i("StickerMaker", "intento ${n + 1}: ${sel.size} cuadros, calidad $q, ${b.size / 1024} KB")
-            if (b.size <= MAX_BYTES) return b
+            if (li > 0) progress("Ajustando el sticker para que entre en el peso, paso ${li + 1}")
+            val plan = AnimatedWebp.plan(sel, frameMs * skip)
+            try {
+                // Calidad más alta que, según una muestra, entra en el peso (con un margen chico).
+                val allowed = qualities.filter { last || it >= floor }
+                var qi = allowed.indexOfFirst { AnimatedWebp.estimate(plan, it) <= MAX_BYTES * 97 / 100 }
+                if (qi < 0) continue
+                while (qi < allowed.size) {
+                    val q = allowed[qi]
+                    val b = AnimatedWebp.build(plan, w, h, q)
+                    android.util.Log.i("StickerMaker", "${sel.size} cuadros (${plan.size} distintos), calidad $q, ${b.size / 1024} KB")
+                    if (b.size <= MAX_BYTES) return b
+                    qi++ // la muestra se quedó corta: un escalón menos
+                }
+            } finally { AnimatedWebp.release(plan) }
         }
         throw StickerException("El sticker quedó demasiado pesado. Probá con menos segundos.")
     }
