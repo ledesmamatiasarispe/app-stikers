@@ -85,6 +85,7 @@ class TracksActivity : AppCompatActivity() {
     private var videoMs = 0L
     private var videoHasSound = false
     private var videoStartMs = 0L
+    private var stillLabel = "Foto" // qué es la imagen cuando no es un video: GIF animado, sticker o foto
     private var stickerMs = StickerMaker.MAX_MS
     private val tracks = mutableListOf<Track>()
 
@@ -171,7 +172,7 @@ class TracksActivity : AppCompatActivity() {
     private fun imageSummary(): String = when {
         visual == null -> "Todavía no elegiste ninguna."
         kind == Kind.VIDEO -> "Video de ${Conversation.fmt(videoMs)}, empieza en ${Conversation.fmt(videoStartMs)}."
-        else -> "Sticker o foto."
+        else -> "$stillLabel."
     }
 
     // ---------- Pantallas ----------
@@ -366,7 +367,7 @@ class TracksActivity : AppCompatActivity() {
         page.body(imageSummary())
         addStatus()
         addPreview(withTimeline = false)
-        page.secondary(if (visual == null) "Elegir un video, sticker o foto" else "Cambiar por otro video, sticker o foto") {
+        page.secondary(if (visual == null) "Elegir un video, GIF o foto" else "Cambiar por otro video, GIF o foto") {
             pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
         }
         if (visual != null && kind == Kind.VIDEO && videoMs > 600) {
@@ -421,6 +422,11 @@ class TracksActivity : AppCompatActivity() {
         show(Screen.INICIO)
         lifecycleScope.launch {
             try {
+                if (sticker) stillLabel = when (withContext(Dispatchers.IO) { StickerMaker.kindOf(v) }) {
+                    StickerMaker.Kind.GIF -> "GIF animado"
+                    StickerMaker.Kind.ANIMATED_WEBP -> "Sticker animado"
+                    else -> "Foto o sticker"
+                }
                 setVisual(v, if (sticker) Kind.STILL else Kind.VIDEO)
                 videoStartMs = i.getLongExtra(X_VSTART, 0)
                 player?.seekTo(videoStartMs)
@@ -450,10 +456,15 @@ class TracksActivity : AppCompatActivity() {
             try {
                 val f = withContext(Dispatchers.IO) { copyToCache(uri, "imagen") }
                 val k = withContext(Dispatchers.IO) { StickerMaker.kindOf(f) }
+                stillLabel = when (k) {
+                    StickerMaker.Kind.GIF -> "GIF animado"
+                    StickerMaker.Kind.ANIMATED_WEBP -> "Sticker animado"
+                    else -> "Foto"
+                }
                 setVisual(f, if (k == StickerMaker.Kind.VIDEO) Kind.VIDEO else Kind.STILL)
                 say(if (kind == Kind.VIDEO) "Video de ${Conversation.fmt(videoMs)} cargado." +
                         (if (videoHasSound) " Su sonido quedó como una pista." else " No tiene sonido: agregá uno.")
-                    else "Imagen cargada.")
+                    else "$stillLabel cargado. Ahora agregá un sonido.")
             } catch (e: Exception) {
                 say(e.message ?: "No pude abrir esa imagen o video.")
             }

@@ -84,9 +84,9 @@ class EditorActivity : AppCompatActivity() {
         fromProcess = intent?.getBooleanExtra(EXTRA_PROCESO, false) == true
         page.title(if (fromProcess) "Editar el proceso actual" else "Editor de stickers")
         page.body(if (fromProcess) "Esto es lo que estabas haciendo con el bot en el chat. Ajustalo y mandalo cuando quieras."
-                  else "Elegí un video, marcá la parte que querés (hasta 5 segundos) y mandala a tu chat de WhatsApp como sticker con sonido.")
-        if (!fromProcess) page.primary("Elegir un video") {
-            pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                  else "Elegí un video, un GIF o una foto, ponele sonido (hasta 5 segundos) y mandalo a tu chat de WhatsApp como sticker.")
+        if (!fromProcess) page.primary("Elegir un video, GIF o foto") {
+            pickVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
         }
         status = page.live()
         editorBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -101,7 +101,7 @@ class EditorActivity : AppCompatActivity() {
                 when {
                     stream != null -> loadVideo(stream)
                     link != null -> loadTikTok(link)
-                    else -> status.text = "Eso que compartiste no es un video ni un link de TikTok."
+                    else -> status.text = "Eso que compartiste no es un video, GIF, foto ni link de TikTok."
                 }
             }
         }
@@ -156,10 +156,21 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun loadVideo(uri: Uri) {
-        status.text = "Abriendo el video…"
+        status.text = "Abriendo…"
         lifecycleScope.launch {
             try {
                 val f = withContext(Dispatchers.IO) { copyToCache(uri, "video") }
+                // GIF, foto o sticker: no tiene sonido propio, se elige uno.
+                val k = withContext(Dispatchers.IO) { StickerMaker.kindOf(f) }
+                if (k != StickerMaker.Kind.VIDEO) {
+                    visual = f; kind = Kind.STICKER; videoMs = 0; videoHasSound = false
+                    startMs = 0; lengthMs = StickerMaker.MAX_MS
+                    useOtherSound = true
+                    buildEditor()
+                    val what = when (k) { StickerMaker.Kind.GIF -> "GIF animado"; StickerMaker.Kind.ANIMATED_WEBP -> "Sticker animado"; else -> "Foto" }
+                    status.text = "$what cargado. Ahora elegí el sonido más abajo."
+                    return@launch
+                }
                 val ms = withContext(Dispatchers.IO) { StickerMaker.videoDurationMs(f) }
                 if (ms <= 0) throw StickerException("No pude leer ese video.")
                 visual = f; kind = Kind.VIDEO; videoMs = ms

@@ -40,6 +40,28 @@ class MediaTest {
     @Test fun stickerPesadoConAudio() = check("sticker pesado", StickerMaker.make(asset("pesado.webp"), asset("audio.m4a"), work), 5)
     @Test fun fotoConAudio() = check("foto", StickerMaker.make(asset("foto.png"), asset("audio.m4a"), work), 5)
     @Test fun audioLargoDesde7() = check("audio largo", StickerMaker.make(asset("video.mp4"), asset("largo.m4a"), work, 7000, 4000), 4)
+    @Test fun gifConAudio() {
+        assertEquals(StickerMaker.Kind.GIF, StickerMaker.kindOf(asset("anim.gif")))
+        check("gif", StickerMaker.make(asset("anim.gif"), asset("audio.m4a"), work), 5)
+    }
+    @Test fun gifTransparenteEntrelazado() {
+        val f = asset("trans.gif")
+        val info = GifDecoder.info(f.readBytes())
+        assertEquals(6, info.frameCount); assertEquals(480, info.totalMs); assertEquals(64, info.width)
+        // Cuadro 2 (i=2): cuadrado rojo en x 16..31, y 10..25; fondo transparente; el cuadro anterior se borró.
+        var seen = 0
+        GifDecoder.decode(f.readBytes()) { bmp, i ->
+            if (i == 2) {
+                assertEquals(0xFFFF0000.toInt(), bmp.getPixel(20, 15))
+                assertEquals(0, bmp.getPixel(10, 15) ushr 24) // donde estaba el cuadro 1: transparente
+                assertEquals(0, bmp.getPixel(60, 40) ushr 24)
+            }
+            if (i == 3) assertEquals(0xFF0000FF.toInt(), bmp.getPixel(28, 20))
+            seen++
+        }
+        assertEquals(6, seen)
+        check("gif transparente", StickerMaker.make(f, asset("audio.m4a"), work, 0, 3000), 3)
+    }
     @Test fun audioCortoRepetido() {
         val corto = File(work, "corto.ogg")
         Audio.encodeOgg(Audio.fit(Audio.decode(asset("audio.m4a"), 0, 1500), 1500, false), corto)

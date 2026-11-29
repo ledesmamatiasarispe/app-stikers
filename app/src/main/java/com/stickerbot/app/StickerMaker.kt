@@ -25,12 +25,15 @@ object StickerMaker {
     const val MAX_MS = 5000L
     private const val MAX_BYTES = 500 * 1024
 
-    enum class Kind { ANIMATED_WEBP, IMAGE, VIDEO }
+    enum class Kind { ANIMATED_WEBP, GIF, IMAGE, VIDEO }
 
     fun kindOf(file: File): Kind {
         val head = file.inputStream().use { s -> ByteArray(16).also { s.read(it) } }
         val isWebp = String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WEBP"
         if (isWebp) return if (WebpTools.isAnimated(file.readBytes())) Kind.ANIMATED_WEBP else Kind.IMAGE
+        if (GifDecoder.isGif(head)) return try {
+            if (GifDecoder.info(file.readBytes()).frameCount > 1) Kind.GIF else Kind.IMAGE
+        } catch (e: StickerException) { Kind.IMAGE }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, opts)
         return if (opts.outWidth > 0) Kind.IMAGE else Kind.VIDEO
@@ -76,6 +79,7 @@ object StickerMaker {
         progress("Preparando la imagen")
         val webpBytes = when (kindOf(visual)) {
             Kind.ANIMATED_WEBP -> animatedSticker(visual.readBytes(), dur, progress)
+            Kind.GIF -> gifSticker(visual.readBytes(), dur, progress)
             Kind.IMAGE -> {
                 val bmp = BitmapFactory.decodeFile(visual.path) ?: throw StickerException("No pude abrir esa imagen.")
                 val sq = toSquare(bmp)
@@ -133,6 +137,29 @@ object StickerMaker {
             toSquare(frames[idx].first)
         }
         return encode(out, perFrame, progress)
+    }
+
+    /** GIF animado: se toman los cuadros que tocan en cada instante, repitiendo la animación. */
+    private fun gifSticker(bytes: ByteArray, durMs: Long, progress: (String) -> Unit): ByteArray {
+        val info = GifDecoder.info(bytes)
+        val starts = info.delaysMs.toList().runningFold(0) { acc, d -> acc + d }
+        val total = info.totalMs.coerceAtLeast(1)
+        val perFrame = frameMs(durMs)
+        val count = max(2, (durMs / perFrame).toInt())
+        // Qué cuadro del GIF va en cada cuadro del sticker.
+        val wanted = HashMap<Int, MutableList<Int>>()
+        for (i in 0 until count) {
+            val t = ((i.toLong() * perFrame) % total).toInt()
+            val idx = starts.indexOfLast { it <= t }.coerceIn(0, info.frameCount - 1)
+            wanted.getOrPut(idx) { ArrayList() }.add(i)
+        }
+        progress("Leyendo el GIF")
+        val out = arrayOfNulls<Bitmap>(count)
+        GifDecoder.decode(bytes) { bmp, idx ->
+            wanted[idx]?.let { list -> val sq = toSquare(bmp); list.forEach { out[it] = sq } }
+        }
+        val fallback = out.firstOrNull { it != null } ?: throw StickerException("No pude leer ese GIF.")
+        return encode(out.map { it ?: fallback }, perFrame, progress)
     }
 
     fun toSquare(src: Bitmap): Bitmap {

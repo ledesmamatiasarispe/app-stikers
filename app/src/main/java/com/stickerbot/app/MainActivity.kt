@@ -122,10 +122,10 @@ class MainActivity : AppCompatActivity() {
                 beforeAction { startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_PROCESO, true)) }
             }
         }
-        page.colorCard("🎬", "Editor de stickers", "Elegí un video, marcá hasta 5 segundos y mandalo como sticker con sonido.", Palette.VIOLETA) {
+        page.colorCard("🎬", "Editor de stickers", "Elegí un video, GIF o foto, ponele sonido y mandalo como sticker.", Palette.VIOLETA) {
             beforeAction { startActivity(Intent(this, EditorActivity::class.java)) }
         }
-        page.colorCard("🎚️", "Editor de pistas", "Video y varios sonidos juntos: movés cada sonido al momento justo, con volumen y repetición.", Palette.ROSA) {
+        page.colorCard("🎚️", "Editor de pistas", "Video, GIF o foto con varios sonidos juntos: movés cada sonido al momento justo.", Palette.ROSA) {
             beforeAction { startActivity(Intent(this, TracksActivity::class.java)) }
         }
         page.colorCard("❓", "Cómo se usa", "Qué mandar en tu chat y cómo responder al bot.", Palette.AZUL) { beforeAction { show(Screen.AYUDA) } }
