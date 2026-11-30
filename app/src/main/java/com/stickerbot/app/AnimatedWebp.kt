@@ -15,9 +15,16 @@ object AnimatedWebp {
 
     /** Lado de los bloques que se comparan entre cuadros (par, para que las posiciones del WebP sean exactas). */
     private const val BLOCK = 16
-    /** Diferencia máxima de un canal, y promedio por píxel, para que un bloque cuente como «no cambió». */
-    private const val MAX_DIFF = 28
-    private const val MEAN_DIFF = 5
+    /**
+     * Diferencia máxima de un canal, y promedio por canal (en décimas), para que un bloque cuente como «no cambió».
+     * Con umbrales más altos los bloques que no se actualizan quedan viejos al lado de los que sí,
+     * y el video se ve como una cuadrícula.
+     */
+    private const val MAX_DIFF = 18
+    private const val MEAN_DIFF_X10 = 30
+    /** Un bloque vecino de uno que cambió se actualiza con mucho menos: así no queda un escalón en el borde. */
+    private const val NEIGHBOR_DIFF_X10 = 12
+    private const val HARD = Int.MAX_VALUE
 
     /** Un pedazo de cuadro listo para comprimir: dónde va, si se mezcla con lo anterior y cuánto dura. */
     class Patch(val x: Int, val y: Int, val bmp: Bitmap, val blend: Boolean, val opaque: Boolean, var ms: Int) {
@@ -46,6 +53,7 @@ object AnimatedWebp {
         val cur = IntArray(w * h)
         val out = ArrayList<Patch>()
         val changed = BooleanArray(bw * bh)
+        val score = IntArray(bw * bh)
 
         for ((n, frame) in frames.withIndex()) {
             frame.getPixels(cur, 0, w, 0, 0, w, h)
@@ -55,11 +63,22 @@ object AnimatedWebp {
                 continue
             }
             // Qué bloques cambiaron
-            var count = 0; var minX = bw; var minY = bh; var maxX = -1; var maxY = -1
             for (by in 0 until bh) for (bx in 0 until bw) {
-                val c = blockChanged(cur, shown, w, h, bx, by)
-                changed[by * bw + bx] = c
-                if (c) { count++; minX = min(minX, bx); minY = min(minY, by); maxX = max(maxX, bx); maxY = max(maxY, by) }
+                val s = blockDiff(cur, shown, w, h, bx, by)
+                score[by * bw + bx] = s
+                changed[by * bw + bx] = s > MEAN_DIFF_X10
+            }
+            // Los vecinos de un bloque que cambió se actualizan con un umbral más bajo (una sola vuelta, para no inundar).
+            val core = changed.copyOf()
+            for (by in 0 until bh) for (bx in 0 until bw) {
+                val i = by * bw + bx
+                if (core[i] || score[i] <= NEIGHBOR_DIFF_X10) continue
+                if ((bx > 0 && core[i - 1]) || (bx < bw - 1 && core[i + 1]) ||
+                    (by > 0 && core[i - bw]) || (by < bh - 1 && core[i + bw])) changed[i] = true
+            }
+            var count = 0; var minX = bw; var minY = bh; var maxX = -1; var maxY = -1
+            for (by in 0 until bh) for (bx in 0 until bw) if (changed[by * bw + bx]) {
+                count++; minX = min(minX, bx); minY = min(minY, by); maxX = max(maxX, bx); maxY = max(maxY, by)
             }
             if (count == 0) { out.last().ms += frameMs; continue } // igual al anterior: se alarga ese
             val rx = minX * BLOCK; val ry = minY * BLOCK
@@ -75,10 +94,12 @@ object AnimatedWebp {
             for (yy in 0 until rh) for (xx in 0 until rw) {
                 val gx = rx + xx; val gy = ry + yy
                 val take = !blend || changed[(gy / BLOCK) * bw + gx / BLOCK]
-                pix[yy * rw + xx] = if (take) cur[gy * w + gx] else 0
+                // Lo que no cambió queda transparente pero con su color de verdad debajo (no negro):
+                // la compresión mezcla un poco los bloques vecinos, y si debajo hay negro aparecen bordes oscuros.
+                pix[yy * rw + xx] = if (take) cur[gy * w + gx] else cur[gy * w + gx] and 0x00ffffff
                 if (take) shown[gy * w + gx] = cur[gy * w + gx] // lo que pasa a verse
             }
-            out += Patch(rx, ry, Bitmap.createBitmap(pix, rw, rh, Bitmap.Config.ARGB_8888), blend, !blend && opaque(pix), frameMs)
+            out += Patch(rx, ry, unpremultiplied(pix, rw, rh), blend, !blend && opaque(pix), frameMs)
         }
         return out
     }
@@ -135,7 +156,18 @@ object AnimatedWebp {
         return imageChunks(single.toByteArray())
     }
 
-    private fun blockChanged(cur: IntArray, shown: IntArray, w: Int, h: Int, bx: Int, by: Int): Boolean {
+    /**
+     * Bitmap que guarda el color tal cual aunque el píxel sea transparente. Uno normal (premultiplicado)
+     * convierte en negro todo lo transparente.
+     */
+    private fun unpremultiplied(pix: IntArray, w: Int, h: Int): Bitmap =
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            isPremultiplied = false
+            setPixels(pix, 0, w, 0, 0, w, h)
+        }
+
+    /** Cuánto cambió un bloque: diferencia promedio por canal en décimas, o HARD si algún píxel cambió mucho. */
+    private fun blockDiff(cur: IntArray, shown: IntArray, w: Int, h: Int, bx: Int, by: Int): Int {
         var sum = 0L; var n = 0
         for (y in by * BLOCK until min(h, (by + 1) * BLOCK)) {
             var i = y * w + bx * BLOCK
@@ -147,13 +179,13 @@ object AnimatedWebp {
                     val dr = abs(((a shr 16) and 0xff) - ((b shr 16) and 0xff))
                     val dg = abs(((a shr 8) and 0xff) - ((b shr 8) and 0xff))
                     val db = abs((a and 0xff) - (b and 0xff))
-                    if (da > 0 || dr > MAX_DIFF || dg > MAX_DIFF || db > MAX_DIFF) return true
+                    if (da > 0 || dr > MAX_DIFF || dg > MAX_DIFF || db > MAX_DIFF) return HARD
                     sum += dr + dg + db
                 }
                 n++; i++
             }
         }
-        return sum > n.toLong() * MEAN_DIFF * 3
+        return (sum * 10 / (n.toLong() * 3).coerceAtLeast(1)).toInt()
     }
 
     /** De un .webp de un solo cuadro, se queda con los bloques de imagen (ALPH, VP8, VP8L). */
