@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Bot de Stickers</string>
+    <string name="editor_label">Hacer sticker con sonido</string>
 </resources>

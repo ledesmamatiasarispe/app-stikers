@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Naranja: la copia de prueba se distingue de la oficial (verde) en el cajón de apps. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#FFF57C00" />
+</shape>

@@ -19,8 +19,8 @@ android {
         applicationId = "com.stickerbot.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.15"
+        versionCode = 17
+        versionName = "1.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -35,6 +35,11 @@ android {
         }
     }
     buildTypes {
+        // La de depuración se instala al lado de la oficial (otro paquete, ícono naranja) para probar sin tocarla.
+        debug {
+            applicationIdSuffix = ".prueba"
+            versionNameSuffix = " prueba"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (signingProps.isNotEmpty()) "permanente" else "debug")
