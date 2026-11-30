@@ -58,7 +58,7 @@ class MediaTest {
         val full = AnimatedWebp.encode(frames, 100, 75, delta = false)
         val part = AnimatedWebp.encode(frames, 100, 75)
         Log.i("MediaTest", "parciales: entero ${full.size / 1024} KB, solo cambios ${part.size / 1024} KB")
-        assertTrue("no achicó", part.size * 3 < full.size)
+        assertTrue("no achicó: entero ${full.size} B, solo cambios ${part.size} B", part.size * 5 < full.size * 2)
         assertEquals(1700, WebpTools.durationMs(part))
         val back = WebpTools.decodeFrames(part)
         // el cuadrado amarillo está donde tiene que estar en el cuadro 5, y no quedó rastro del cuadro 4
@@ -67,6 +67,17 @@ class MediaTest {
         assertTrue("falta el amarillo", android.graphics.Color.red(y) > 200 && android.graphics.Color.blue(y) < 80)
         assertTrue("quedó un rastro", android.graphics.Color.blue(old) > 200 && android.graphics.Color.red(old) < 80)
         assertEquals(255, android.graphics.Color.alpha(f5.getPixel(5, 5)))
+        // Sin líneas en los bordes de los bloques donde el color es parejo (el compresor de Android pinta de verde
+        // lo transparente y antes eso manchaba el borde de cada bloque). Se salta la franja por donde pasó el amarillo:
+        // en un borde nítido de verdad la compresión siempre mezcla un poco.
+        var worst = 0; var wx = 0; var wy = 0
+        for (yy in 0 until 512) for (xx in 0 until 512) {
+            if (yy in 197 until 263) continue
+            val c = f5.getPixel(xx, yy)
+            val d = 255 - android.graphics.Color.blue(c) + android.graphics.Color.red(c) + android.graphics.Color.green(c)
+            if (d > worst) { worst = d; wx = xx; wy = yy }
+        }
+        assertTrue("borde manchado en $wx,$wy (desvío $worst)", worst < 60)
     }
 
     /** Video de 16 s con mucho movimiento (como el de TikTok que se veía comprimido): tiene que entrar con buena calidad. */

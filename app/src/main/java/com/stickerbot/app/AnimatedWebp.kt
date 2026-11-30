@@ -25,6 +25,13 @@ object AnimatedWebp {
     /** Un bloque vecino de uno que cambió se actualiza con mucho menos: así no queda un escalón en el borde. */
     private const val NEIGHBOR_DIFF_X10 = 12
     private const val HARD = Int.MAX_VALUE
+    /**
+     * Anillo alrededor de lo que cambió que va casi transparente (1/255) en vez de transparente del todo.
+     * El compresor de Android pinta de verde lo totalmente transparente, y al reconstruir el color
+     * eso mancha el último píxel de cada bloque (líneas oscuras en los bordes). Lo casi transparente lo respeta,
+     * así que el borde toma el color de verdad. Par, para que las posiciones del WebP sigan siendo exactas.
+     */
+    private const val RING = 4
 
     /** Un pedazo de cuadro listo para comprimir: dónde va, si se mezcla con lo anterior y cuánto dura. */
     class Patch(val x: Int, val y: Int, val bmp: Bitmap, val blend: Boolean, val opaque: Boolean, var ms: Int) {
@@ -81,22 +88,27 @@ object AnimatedWebp {
                 count++; minX = min(minX, bx); minY = min(minY, by); maxX = max(maxX, bx); maxY = max(maxY, by)
             }
             if (count == 0) { out.last().ms += frameMs; continue } // igual al anterior: se alarga ese
-            val rx = minX * BLOCK; val ry = minY * BLOCK
-            val rw = min(w, (maxX + 1) * BLOCK) - rx; val rh = min(h, (maxY + 1) * BLOCK) - ry
             // Mezclar solo sirve si lo que cambia es opaco; si no, el rectángulo reemplaza todo lo que hay debajo.
             var changedOpaque = true
             loop@ for (by in minY..maxY) for (bx in minX..maxX) if (changed[by * bw + bx]) {
                 for (yy in by * BLOCK until min(h, (by + 1) * BLOCK)) for (xx in bx * BLOCK until min(w, (bx + 1) * BLOCK))
                     if (cur[yy * w + xx] ushr 24 != 0xff) { changedOpaque = false; break@loop }
             }
-            val pix = IntArray(rw * rh)
             val blend = changedOpaque && count < bw * bh * 85 / 100
+            val ring = if (blend) RING else 0
+            val rx = max(0, minX * BLOCK - ring); val ry = max(0, minY * BLOCK - ring)
+            val rw = min(w, (maxX + 1) * BLOCK + ring) - rx; val rh = min(h, (maxY + 1) * BLOCK + ring) - ry
+            val pix = IntArray(rw * rh)
             for (yy in 0 until rh) for (xx in 0 until rw) {
                 val gx = rx + xx; val gy = ry + yy
                 val take = !blend || changed[(gy / BLOCK) * bw + gx / BLOCK]
-                // Lo que no cambió queda transparente pero con su color de verdad debajo (no negro):
-                // la compresión mezcla un poco los bloques vecinos, y si debajo hay negro aparecen bordes oscuros.
-                pix[yy * rw + xx] = if (take) cur[gy * w + gx] else cur[gy * w + gx] and 0x00ffffff
+                // Lo que no cambió queda transparente con su color de verdad debajo; cerca de lo que cambió, casi transparente.
+                val rgb = cur[gy * w + gx] and 0x00ffffff
+                pix[yy * rw + xx] = when {
+                    take -> cur[gy * w + gx]
+                    nearChanged(changed, bw, bh, gx, gy) -> rgb or 0x01000000
+                    else -> rgb
+                }
                 if (take) shown[gy * w + gx] = cur[gy * w + gx] // lo que pasa a verse
             }
             out += Patch(rx, ry, unpremultiplied(pix, rw, rh), blend, !blend && opaque(pix), frameMs)
@@ -154,6 +166,14 @@ object AnimatedWebp {
         b.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, single)
         if (b !== bmp) b.recycle()
         return imageChunks(single.toByteArray())
+    }
+
+    /** Si hay un bloque que cambió a menos de RING píxeles. */
+    private fun nearChanged(changed: BooleanArray, bw: Int, bh: Int, x: Int, y: Int): Boolean {
+        val bx0 = max(0, x - RING) / BLOCK; val bx1 = min(bw * BLOCK - 1, x + RING) / BLOCK
+        val by0 = max(0, y - RING) / BLOCK; val by1 = min(bh * BLOCK - 1, y + RING) / BLOCK
+        for (by in by0..by1) for (bx in bx0..bx1) if (changed[by * bw + bx]) return true
+        return false
     }
 
     /**
