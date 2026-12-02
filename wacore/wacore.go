@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	_ "github.com/mattn/go-sqlite3"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -26,7 +28,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // Listener recibe lo que pasa. Lo implementa la app en Kotlin.
@@ -183,7 +184,8 @@ func (b *Bot) SendText(text string) error {
 
 // SendSoundSticker manda al chat propio un sticker con sonido.
 // webpPath: sticker 512x512; oggPath: audio Ogg/Opus; waveform: 64 valores 0-100.
-func (b *Bot) SendSoundSticker(webpPath string, oggPath string, seconds int64, waveform []byte, animated bool) error {
+// description: descripción del sticker (la que leen los lectores de pantalla); vacía = sin descripción.
+func (b *Bot) SendSoundSticker(webpPath string, oggPath string, seconds int64, waveform []byte, animated bool, description string) error {
 	if !b.IsConnected() {
 		return errors.New("no hay conexión con WhatsApp")
 	}
@@ -208,19 +210,24 @@ func (b *Bot) SendSoundSticker(webpPath string, oggPath string, seconds int64, w
 	if seconds < 1 {
 		seconds = 1
 	}
+	var label *string
+	if d := strings.TrimSpace(description); d != "" {
+		label = proto.String(d)
+	}
 	now := time.Now().Unix()
 	msg := &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
-		URL:               proto.String(st.URL),
-		DirectPath:        proto.String(st.DirectPath),
-		MediaKey:          st.MediaKey,
-		FileEncSHA256:     st.FileEncSHA256,
-		FileSHA256:        st.FileSHA256,
-		FileLength:        proto.Uint64(st.FileLength),
-		Mimetype:          proto.String("image/webp"),
-		Width:             proto.Uint32(512),
-		Height:            proto.Uint32(512),
-		IsAnimated:        proto.Bool(animated),
-		MediaKeyTimestamp: proto.Int64(now),
+		URL:                proto.String(st.URL),
+		DirectPath:         proto.String(st.DirectPath),
+		MediaKey:           st.MediaKey,
+		FileEncSHA256:      st.FileEncSHA256,
+		FileSHA256:         st.FileSHA256,
+		FileLength:         proto.Uint64(st.FileLength),
+		Mimetype:           proto.String("image/webp"),
+		Width:              proto.Uint32(512),
+		Height:             proto.Uint32(512),
+		IsAnimated:         proto.Bool(animated),
+		AccessibilityLabel: label,
+		MediaKeyTimestamp:  proto.Int64(now),
 		Audio: &waE2E.StickerMessage_AudioMessage{AudioMessage: &waE2E.AudioMessage{
 			URL:               proto.String(au.URL),
 			DirectPath:        proto.String(au.DirectPath),

@@ -101,9 +101,10 @@ object BotEngine {
     // ---------- Envío (también lo usa el editor) ----------
 
     /** Manda un sticker con sonido al chat propio (bloquea). */
-    fun sendSticker(s: SoundSticker) {
+    /** description: la descripción del sticker que leen TalkBack y los demás lectores de pantalla (vacía = ninguna). */
+    fun sendSticker(s: SoundSticker, description: String = "") {
         waitConnected()
-        b().sendSoundSticker(s.webp.path, s.ogg.path, s.seconds, s.waveform, true)
+        b().sendSoundSticker(s.webp.path, s.ogg.path, s.seconds, s.waveform, true, description.trim())
     }
 
     private fun waitConnected() {

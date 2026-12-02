@@ -62,6 +62,8 @@ class TracksActivity : AppCompatActivity() {
 
         /** Extra del intent: abrir el proceso actual del bot (con todo lo que se mandó en el chat). */
         const val EXTRA_PROCESO = "proceso"
+        /** Extra del intent: descripción del sticker escrita en el editor simple. */
+        const val EXTRA_DESCRIPCION = "descripcion"
 
         // Extras para abrir con lo que había en el editor simple.
         private const val X_VISUAL = "visual"
@@ -82,12 +84,15 @@ class TracksActivity : AppCompatActivity() {
                 .putExtra(X_SOUND_START, soundStart).putExtra(X_REPEAT, repeat)
     }
 
-    private enum class Screen { INICIO, SONIDO, IMAGEN, AGREGAR }
+    private enum class Screen { INICIO, SONIDO, IMAGEN, AGREGAR, TEXTO, DESCRIPCION }
 
     private val work by lazy { File(cacheDir, "pistas").apply { mkdirs() } }
     private val clips = mutableListOf<Clip>()
     private val tracks = mutableListOf<Track>()
     private var fromProcess = false
+    private var stickerText: StickerText? = null  // texto propio encima de la imagen
+    private var textOverlay: ImageView? = null
+    private var description = ""  // descripción del sticker (la lee TalkBack en WhatsApp)
 
     /** El sticker dura lo que suman las imágenes (1 minuto como máximo). */
     private val stickerMs: Long get() = if (clips.isEmpty()) StickerMaker.MAX_MS else VisualSequence.totalMs(clips).coerceIn(MIN_CLIP, StickerMaker.MAX_MS)
@@ -125,6 +130,8 @@ class TracksActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BotEngine.init(this)
+        stickerText = StickerText.from(intent)
+        description = intent?.getStringExtra(EXTRA_DESCRIPCION) ?: ""
         page = column()
         scroll = ScrollView(this).apply { addView(page); isFillViewport = true }
         withToolbar(scroll, back = true)
@@ -262,7 +269,7 @@ class TracksActivity : AppCompatActivity() {
         stopAll()
         screen = s
         page.removeAllViews()
-        status = null; timeline = null; previewView = null; playButton = null; soloButton = null
+        status = null; timeline = null; previewView = null; textOverlay = null; playButton = null; soloButton = null
         markButton = null; earButton = null; videoEarButton = null; recordButton = null
         sendButton = null; sendProgress = null; sendStatus = null
         homeCards.clear()
@@ -271,6 +278,8 @@ class TracksActivity : AppCompatActivity() {
             Screen.SONIDO -> currentTrack?.takeIf { it in tracks }?.let { trackScreen(it) } ?: run { screen = Screen.INICIO; home() }
             Screen.IMAGEN -> currentClip?.takeIf { it in clips }?.let { clipScreen(it) } ?: run { screen = Screen.INICIO; home() }
             Screen.AGREGAR -> addScreen()
+            Screen.TEXTO -> textScreen()
+            Screen.DESCRIPCION -> descriptionScreen()
         }
         scroll.scrollTo(0, 0)
         announce?.let { page.announceForAccessibility(it) }
@@ -292,7 +301,16 @@ class TracksActivity : AppCompatActivity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 previewFrames?.firstOrNull()?.let { setImageBitmap(it) }
             }
-            page.addView(previewView, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(12) })
+            // El texto propio va encima, en el mismo cuadrado que la imagen.
+            val box = android.widget.FrameLayout(this)
+            box.addView(previewView, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+            textOverlay = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            box.addView(textOverlay, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+            page.addView(box, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(12) })
+            refreshTextOverlay()
             timeline = TimelineView(this).also { page.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }) }
             if (previewFrames == null) renderPreview()
         }
@@ -333,6 +351,18 @@ class TracksActivity : AppCompatActivity() {
             show(Screen.AGREGAR, announce = "Agregar un sonido")
         }
 
+        page.subtitle("Texto")
+        val t = stickerText?.takeUnless { it.isEmpty }
+        page.colorCard("✏️", if (t == null) "Agregar un texto" else "Texto: ${t.text.trim()}",
+            if (t == null) "Se ve encima de la imagen durante todo el sticker." else t.describe().substringAfter("», "),
+            Palette.CABECERA_1) { show(Screen.TEXTO, announce = "Texto del sticker") }
+
+        page.subtitle("Descripción")
+        val d = description.trim()
+        page.colorCard("📝", if (d.isEmpty()) "Agregar una descripción" else "Descripción: $d",
+            "La lee TalkBack cuando alguien toca el sticker. No se ve en la imagen.",
+            Palette.TURQUESA) { show(Screen.DESCRIPCION, announce = "Descripción del sticker") }
+
         page.space(8)
         sendButton = page.primary(if (sending) "Mandando…" else SEND_TEXT) { send() }.apply { isEnabled = !sending }
         sendProgress = LinearProgressIndicator(this).apply {
@@ -341,6 +371,62 @@ class TracksActivity : AppCompatActivity() {
         }
         page.addView(sendProgress, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
         sendStatus = page.live()
+    }
+
+    /** Pantalla del texto propio. */
+    private fun textScreen() {
+        page.title("Texto del sticker")
+        page.body("Escribí lo que quieras que se lea en el sticker y elegí dónde va, el tamaño y el color.", muted = true)
+        val box = android.widget.FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        previewView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            previewFrames?.firstOrNull()?.let { setImageBitmap(it) }
+        }
+        box.addView(previewView, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        textOverlay = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        box.addView(textOverlay, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        page.addView(box, LinearLayout.LayoutParams(dp(220), dp(220)).apply { topMargin = dp(12); gravity = android.view.Gravity.CENTER_HORIZONTAL })
+        refreshTextOverlay()
+        page.textControls(stickerText) { t -> stickerText = t; refreshTextOverlay() }
+        if (stickerText?.isEmpty == false) page.secondary("Sacar el texto") {
+            stickerText = null; say("Texto sacado."); show(Screen.INICIO, announce = statusText)
+        }
+        page.primary("Listo") {
+            say(if (stickerText?.isEmpty == false) "Texto puesto: ${stickerText!!.describe()}." else "Sin texto.")
+            show(Screen.INICIO, announce = statusText)
+        }
+    }
+
+    /** Pantalla de la descripción del sticker. */
+    private fun descriptionScreen() {
+        page.title("Descripción del sticker")
+        page.body("Contá qué muestra el sticker. WhatsApp la guarda con el sticker y TalkBack la lee al tocarlo.", muted = true)
+        page.descriptionField(description) { description = it }
+        if (description.isNotBlank()) page.secondary("Sacar la descripción") {
+            description = ""; say("Descripción sacada."); show(Screen.INICIO, announce = statusText)
+        }
+        page.primary("Listo") {
+            say(if (description.isNotBlank()) "Descripción puesta: ${description.trim()}." else "Sin descripción.")
+            show(Screen.INICIO, announce = statusText)
+        }
+    }
+
+    private var overlayJob: Job? = null
+
+    /** Redibuja el texto encima de la vista previa (un poco después de escribir, para no hacerlo en cada letra). */
+    private fun refreshTextOverlay() {
+        overlayJob?.cancel()
+        val t = stickerText
+        if (t == null || t.isEmpty) { textOverlay?.setImageDrawable(null); return }
+        overlayJob = lifecycleScope.launch {
+            delay(150)
+            val bmp = withContext(Dispatchers.Default) { t.layer(StickerMaker.SIZE) }
+            textOverlay?.setImageBitmap(bmp)
+        }
     }
 
     /** Algo cambió en las imágenes: textos, línea de tiempo y vista previa. */
@@ -889,9 +975,9 @@ class TracksActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) {
                     val progress: (String) -> Unit = { msg -> runOnUiThread { showProgress(msg, percentFor(msg)) } }
-                    val st = StickerMaker.makeSequence(list, mixFor(), work, progress)
+                    val st = StickerMaker.makeSequence(list, mixFor(), work, stickerText, progress)
                     runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
-                    BotEngine.sendSticker(st)
+                    BotEngine.sendSticker(st, stickerDescription(description, stickerText))
                 }
                 if (fromProcess) BotEngine.finishProcessInApp()
                 showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)

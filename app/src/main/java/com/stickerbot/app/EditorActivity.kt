@@ -56,6 +56,9 @@ class EditorActivity : AppCompatActivity() {
     private var startMs = 0L          // dónde empieza la parte del video
     private var lengthMs = StickerMaker.MAX_MS
     private var soundStartMs = 0L     // dónde empieza el otro sonido
+    private var stickerText: StickerText? = null  // texto propio encima de la imagen
+    private var textOverlay: ImageView? = null
+    private var description = ""  // descripción del sticker (la lee TalkBack en WhatsApp)
 
     private lateinit var page: LinearLayout
     private lateinit var editorBox: LinearLayout
@@ -251,6 +254,13 @@ class EditorActivity : AppCompatActivity() {
             stickerView = iv
             previewBox.addView(iv)
         }
+        // Texto propio, encima de la vista previa (igual que va a quedar en el sticker).
+        textOverlay = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        previewBox.addView(textOverlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        refreshTextOverlay()
         // Cuadrada, recortada igual que el sticker.
         editorBox.addView(previewBox, LinearLayout.LayoutParams(dp(260), dp(260)).apply { topMargin = dp(12); gravity = android.view.Gravity.CENTER_HORIZONTAL })
         prepareSoundPlayer()
@@ -289,17 +299,28 @@ class EditorActivity : AppCompatActivity() {
         soundStartBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         editorBox.addView(soundStartBox)
 
+        // Texto propio
+        editorBox.subtitle("Texto")
+        editorBox.textControls(stickerText) { t -> stickerText = t; refreshTextOverlay() }
+
+        // Descripción (no se ve: la leen los lectores de pantalla)
+        editorBox.subtitle("Descripción")
+        editorBox.descriptionField(description) { description = it }
+
         // Pasar al editor de pistas con lo que hay ahora
         editorBox.secondary("🎚️ Abrir en el editor de pistas") {
             stopPreview()
             val v = visual ?: return@secondary
             // Si es el proceso del bot con varias cosas, el editor de pistas lo abre entero.
             if (fromProcess && BotEngine.currentProcess(this)?.extras?.isNotEmpty() == true) {
-                startActivity(Intent(this, TracksActivity::class.java).putExtra(TracksActivity.EXTRA_PROCESO, true)); return@secondary
+                startActivity(Intent(this, TracksActivity::class.java).putExtra(TracksActivity.EXTRA_PROCESO, true)
+                    .putExtra(TracksActivity.EXTRA_DESCRIPCION, description)
+                    .also { i -> stickerText?.putIn(i) }); return@secondary
             }
             startActivity(TracksActivity.intentFrom(this, v, kind == Kind.STICKER, startMs, lengthMs,
                 ownSound = !useOtherSound, sound = otherSound, soundStart = soundStartMs,
-                repeat = otherSoundMs - soundStartMs < lengthMs))
+                repeat = otherSoundMs - soundStartMs < lengthMs)
+                .putExtra(TracksActivity.EXTRA_DESCRIPCION, description).also { i -> stickerText?.putIn(i) })
         }
 
         // Enviar
@@ -317,6 +338,20 @@ class EditorActivity : AppCompatActivity() {
         sendStatus = editorBox.live()
         setRange(startMs, lengthMs, from = "inicio")
         refreshSound()
+    }
+
+    private var overlayJob: kotlinx.coroutines.Job? = null
+
+    /** Redibuja el texto encima de la vista previa (un poco después de escribir, para no hacerlo en cada letra). */
+    private fun refreshTextOverlay() {
+        overlayJob?.cancel()
+        val t = stickerText
+        if (t == null || t.isEmpty) { textOverlay?.setImageDrawable(null); return }
+        overlayJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(150)
+            val bmp = withContext(Dispatchers.Default) { t.layer(StickerMaker.SIZE) }
+            textOverlay?.setImageBitmap(bmp)
+        }
     }
 
     /** Botones de sonido + «El sonido empieza en», que solo aparece si el otro sonido es más largo que el sticker. */
@@ -510,13 +545,13 @@ class EditorActivity : AppCompatActivity() {
                     val st = if (useOtherSound) {
                         val repeat = otherSoundMs - soundStartMs < lengthMs
                         if (kind == Kind.VIDEO) StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat,
-                            visualStartMs = startMs, visualLengthMs = lengthMs, progress = progress)
-                        else StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat, progress = progress)
+                            visualStartMs = startMs, visualLengthMs = lengthMs, text = stickerText, progress = progress)
+                        else StickerMaker.make(v, otherSound, work, soundStartMs, lengthMs, repeat, text = stickerText, progress = progress)
                     } else {
-                        StickerMaker.make(v, null, work, startMs, lengthMs, progress = progress)
+                        StickerMaker.make(v, null, work, startMs, lengthMs, text = stickerText, progress = progress)
                     }
                     runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
-                    BotEngine.sendSticker(st)
+                    BotEngine.sendSticker(st, stickerDescription(description, stickerText))
                 }
                 if (fromProcess) BotEngine.finishProcessInApp()
                 showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)

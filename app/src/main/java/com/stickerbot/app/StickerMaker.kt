@@ -57,7 +57,7 @@ object StickerMaker {
      */
     fun make(visual: File, sound: File?, work: File, startMs: Long = 0, lengthMs: Long = MAX_MS,
              repeat: Boolean = false, visualStartMs: Long? = null, visualLengthMs: Long? = null,
-             progress: (String) -> Unit = {}): SoundSticker {
+             text: StickerText? = null, progress: (String) -> Unit = {}): SoundSticker {
         val soundSrc = sound ?: visual
         if (!Audio.hasAudio(soundSrc)) throw StickerException(if (sound != null) "No encontré sonido en ese audio." else "Ese video no tiene sonido.")
         val total = Audio.durationMs(soundSrc).takeIf { it > 0 } ?: MAX_MS
@@ -71,7 +71,7 @@ object StickerMaker {
         val pcm = Audio.fit(raw, dur, repeat)
         val vStart = visualStartMs ?: if (sound == null) start else 0
         val vLen = visualLengthMs ?: if (sound == null) dur else Long.MAX_VALUE
-        return makeWithPcm(visual, pcm, work, vStart, vLen, progress)
+        return makeWithPcm(visual, pcm, work, vStart, vLen, text, progress)
     }
 
     /**
@@ -79,27 +79,28 @@ object StickerMaker {
      * La duración del sticker es la del sonido. visualStartMs / visualLengthMs: qué parte del video mostrar.
      */
     fun makeWithPcm(visual: File, pcm: Pcm, work: File, visualStartMs: Long = 0, visualLengthMs: Long = Long.MAX_VALUE,
-                    progress: (String) -> Unit = {}): SoundSticker {
+                    text: StickerText? = null, progress: (String) -> Unit = {}): SoundSticker {
+        val tx = text?.takeUnless { it.isEmpty }
         val dur = pcm.durationMs.coerceIn(300, MAX_MS)
         if (Audio.isSilent(pcm)) throw StickerException("La mezcla es puro silencio. Revisá el volumen de las pistas.")
 
         progress("Preparando la imagen")
         val webpBytes = when (kindOf(visual)) {
-            Kind.ANIMATED_WEBP -> animatedSticker(visual.readBytes(), dur, progress)
-            Kind.GIF -> gifSticker(visual.readBytes(), dur, progress)
+            Kind.ANIMATED_WEBP -> animatedSticker(visual.readBytes(), dur, tx, progress)
+            Kind.GIF -> gifSticker(visual.readBytes(), dur, tx, progress)
             Kind.IMAGE -> {
                 val bmp = BitmapFactory.decodeFile(visual.path) ?: throw StickerException("No pude abrir esa imagen.")
                 val sq = toSquare(bmp)
                 // Imagen quieta: pocos cuadros largos (no hace falta más para que dure lo que el sonido).
                 val count = max(2, ceil(dur / 5000.0).toInt())
-                encode(List(count) { sq }, ceil(dur.toDouble() / count).toInt(), progress)
+                encode(List(count) { sq }, ceil(dur.toDouble() / count).toInt(), tx, progress)
             }
             Kind.VIDEO -> {
                 // La parte de video pedida; si es más corta que el sonido, se repite.
                 val t0 = System.currentTimeMillis()
                 val fr = videoFrames(visual, visualStartMs, dur, loopLength = visualLengthMs, progress)
                 val t1 = System.currentTimeMillis()
-                encode(fr, frameMs(dur), progress).also {
+                encode(fr, frameMs(dur), tx, progress).also {
                     android.util.Log.i("StickerMaker", "leer video ${t1 - t0} ms, comprimir ${System.currentTimeMillis() - t1} ms")
                 }
             }
@@ -118,12 +119,13 @@ object StickerMaker {
     fun frameMs(durMs: Long): Int = max(100, (ceil(durMs / 120.0 / 10) * 10).toInt())
 
     /** Sticker de varias imágenes seguidas (editor de pistas) con un sonido ya mezclado. */
-    fun makeSequence(clips: List<Clip>, pcm: Pcm, work: File, progress: (String) -> Unit = {}): SoundSticker {
+    fun makeSequence(clips: List<Clip>, pcm: Pcm, work: File, text: StickerText? = null,
+                     progress: (String) -> Unit = {}): SoundSticker {
         val dur = pcm.durationMs.coerceIn(300, MAX_MS)
         if (Audio.isSilent(pcm)) throw StickerException("La mezcla es puro silencio. Revisá el volumen de los sonidos.")
         progress("Preparando la imagen")
         val per = frameMs(dur)
-        val webpBytes = encode(VisualSequence.frames(clips, dur, per, SIZE, progress), per, progress)
+        val webpBytes = encode(VisualSequence.frames(clips, dur, per, SIZE, progress), per, text?.takeUnless { it.isEmpty }, progress)
         val webp = File(work, "sticker-${System.nanoTime()}.webp").apply { writeBytes(webpBytes) }
         val ogg = File(work, "audio-${System.nanoTime()}.ogg")
         progress("Preparando el audio")
@@ -140,9 +142,9 @@ object StickerMaker {
         return VideoReader.frames(file, times, SIZE, progress)
     }
 
-    private fun animatedSticker(bytes: ByteArray, durMs: Long, progress: (String) -> Unit): ByteArray {
-        // 1º: repetir los cuadros tal cual, sin perder calidad.
-        WebpTools.loop(bytes, durMs)?.let { if (it.size <= MAX_BYTES) return it }
+    private fun animatedSticker(bytes: ByteArray, durMs: Long, text: StickerText?, progress: (String) -> Unit): ByteArray {
+        // 1º: repetir los cuadros tal cual, sin perder calidad (con texto no se puede: hay que dibujarlo en cada cuadro).
+        if (text == null) WebpTools.loop(bytes, durMs)?.let { if (it.size <= MAX_BYTES) return it }
         // 2º: si pesa mucho, se decodifican los cuadros y se vuelve a comprimir.
         progress("Achicando el sticker")
         val frames = WebpTools.decodeFrames(bytes)
@@ -156,11 +158,11 @@ object StickerMaker {
             val idx = (starts.indexOfLast { it <= t }).coerceIn(0, frames.size - 1)
             toSquare(frames[idx].first)
         }
-        return encode(out, perFrame, progress)
+        return encode(out, perFrame, text, progress)
     }
 
     /** GIF animado: se toman los cuadros que tocan en cada instante, repitiendo la animación. */
-    private fun gifSticker(bytes: ByteArray, durMs: Long, progress: (String) -> Unit): ByteArray {
+    private fun gifSticker(bytes: ByteArray, durMs: Long, text: StickerText?, progress: (String) -> Unit): ByteArray {
         val info = GifDecoder.info(bytes)
         val starts = info.delaysMs.toList().runningFold(0) { acc, d -> acc + d }
         val total = info.totalMs.coerceAtLeast(1)
@@ -179,7 +181,7 @@ object StickerMaker {
             wanted[idx]?.let { list -> val sq = toSquare(bmp); list.forEach { out[it] = sq } }
         }
         val fallback = out.firstOrNull { it != null } ?: throw StickerException("No pude leer ese GIF.")
-        return encode(out.map { it ?: fallback }, perFrame, progress)
+        return encode(out.map { it ?: fallback }, perFrame, text, progress)
     }
 
     /**
@@ -200,7 +202,8 @@ object StickerMaker {
      * Lo más nítido que entre en el peso máximo: primero sube la calidad hasta llenar el peso con todos los cuadros;
      * si ni así entra con buena calidad, saca cuadros de a poco (cada nivel deja bajar un poco más la calidad).
      */
-    private fun encode(frames: List<Bitmap>, frameMs: Int, progress: (String) -> Unit): ByteArray {
+    private fun encode(input: List<Bitmap>, frameMs: Int, text: StickerText?, progress: (String) -> Unit): ByteArray {
+        val frames = text?.let { progress("Poniendo el texto"); it.applyTo(input) } ?: input
         val w = frames[0].width; val h = frames[0].height
         // (cada cuántos cuadros se toma uno, calidad mínima aceptable en ese nivel)
         val levels = listOf(1 to 60, 2 to 50, 3 to 42, 4 to 35, 6 to 25, 8 to 10)

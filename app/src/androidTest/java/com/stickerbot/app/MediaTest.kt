@@ -144,6 +144,33 @@ class MediaTest {
         assertEquals(6, seen)
         check("gif transparente", StickerMaker.make(f, asset("audio.m4a"), work, 0, 3000), 3)
     }
+    /** Texto propio: se dibuja donde se pidió, con borde, y un texto larguísimo se achica para entrar. */
+    @Test fun textoPropio() {
+        val abajo = StickerText("HOLA", StickerText.Position.ABAJO, StickerText.Size.GRANDE).layer()
+        fun opaque(b: android.graphics.Bitmap, y0: Int, y1: Int) =
+            (y0 until y1 step 4).sumOf { y -> (0 until 512 step 4).count { x -> android.graphics.Color.alpha(b.getPixel(x, y)) > 128 } }
+        assertTrue("no hay texto abajo", opaque(abajo, 380, 512) > 50)
+        assertEquals("hay texto arriba", 0, opaque(abajo, 0, 300))
+        val arriba = StickerText("HOLA", StickerText.Position.ARRIBA).layer()
+        assertTrue(opaque(arriba, 0, 130) > 30); assertEquals(0, opaque(arriba, 200, 512))
+        // Borde negro y relleno blanco.
+        var white = 0; var black = 0
+        for (y in 380 until 512) for (x in 0 until 512) {
+            val c = abajo.getPixel(x, y)
+            if (android.graphics.Color.alpha(c) < 250) continue
+            if (android.graphics.Color.red(c) > 240) white++ else if (android.graphics.Color.red(c) < 15) black++
+        }
+        assertTrue("blanco $white negro $black", white > 100 && black > 100)
+        // Larguísimo: entra entero en la mitad de abajo.
+        val largo = StickerText("Este es un texto larguísimo ".repeat(6), StickerText.Position.ABAJO, StickerText.Size.GRANDE).layer()
+        assertEquals("se salió hacia arriba", 0, opaque(largo, 0, 290))
+        // Sticker de verdad con texto, desde un sticker animado (con texto no sirve el atajo de repetir cuadros).
+        check("con texto", StickerMaker.make(asset("corto.webp"), asset("audio.m4a"), work,
+            text = StickerText("Buen día", StickerText.Position.ARRIBA)), 5)
+        check("video con texto", StickerMaker.make(asset("video.mp4"), null, work, 0, 3000,
+            text = StickerText("JAJA", StickerText.Position.MEDIO, color = StickerText.Color.AMARILLO)), 3)
+    }
+
     @Test fun audioCortoRepetido() {
         val corto = File(work, "corto.ogg")
         Audio.encodeOgg(Audio.fit(Audio.decode(asset("audio.m4a"), 0, 1500), 1500, false), corto)
