@@ -171,6 +171,30 @@ class MediaTest {
             text = StickerText("JAJA", StickerText.Position.MEDIO, color = StickerText.Color.AMARILLO)), 3)
     }
 
+    /** Datos de la ventana del sticker (descripción y autor): se guardan en el archivo y el sticker sigue igual. */
+    @Test fun datosDeLaVentana() {
+        val st = StickerMaker.make(asset("corto.webp"), asset("audio.m4a"), work)
+        val before = st.webp.readBytes()
+        val after = WebpTools.withInfo(before, "Gato bailando, ñandú y 😂", "Matías")!!
+        val info = WebpTools.info(after)!!
+        assertEquals("Gato bailando, ñandú y 😂", info.getString("sticker-pack-name"))
+        assertEquals("Matías", info.getString("sticker-pack-publisher"))
+        assertTrue(WebpTools.isAnimated(after))
+        assertEquals(WebpTools.durationMs(before), WebpTools.durationMs(after))
+        assertEquals(WebpTools.decodeFrames(before).size, WebpTools.decodeFrames(after).size)
+        // Bandera EXIF en VP8X, y el tamaño RIFF coincide con el archivo.
+        assertEquals(0x08, after[20].toInt() and 0x08)
+        val riff = (after[4].toInt() and 0xff) or ((after[5].toInt() and 0xff) shl 8) or ((after[6].toInt() and 0xff) shl 16) or ((after[7].toInt() and 0xff) shl 24)
+        assertEquals(after.size - 8, riff)
+        // Ponerlo dos veces reemplaza, no duplica.
+        val twice = WebpTools.withInfo(after, "Otro", "")!!
+        assertEquals("Otro", WebpTools.info(twice)!!.getString("sticker-pack-name"))
+        assertTrue(twice.size < after.size)
+        // Android lo sigue abriendo.
+        assertTrue(android.graphics.BitmapFactory.decodeByteArray(twice, 0, twice.size) != null ||
+            android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(twice))) != null)
+    }
+
     @Test fun audioCortoRepetido() {
         val corto = File(work, "corto.ogg")
         Audio.encodeOgg(Audio.fit(Audio.decode(asset("audio.m4a"), 0, 1500), 1500, false), corto)

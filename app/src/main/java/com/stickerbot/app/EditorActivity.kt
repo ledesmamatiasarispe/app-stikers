@@ -306,6 +306,7 @@ class EditorActivity : AppCompatActivity() {
         // Descripción (no se ve: la leen los lectores de pantalla)
         editorBox.subtitle("Descripción")
         editorBox.descriptionField(description) { description = it }
+        editorBox.authorField()
 
         // Pasar al editor de pistas con lo que hay ahora
         editorBox.secondary("🎚️ Abrir en el editor de pistas") {
@@ -551,7 +552,7 @@ class EditorActivity : AppCompatActivity() {
                         StickerMaker.make(v, null, work, startMs, lengthMs, text = stickerText, progress = progress)
                     }
                     runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
-                    BotEngine.sendSticker(st, stickerDescription(description, stickerText))
+                    BotEngine.sendSticker(st, stickerDescription(description, stickerText), StickerAuthor.get(this@EditorActivity))
                 }
                 if (fromProcess) BotEngine.finishProcessInApp()
                 showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)

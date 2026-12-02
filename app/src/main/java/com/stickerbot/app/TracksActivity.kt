@@ -360,7 +360,7 @@ class TracksActivity : AppCompatActivity() {
         page.subtitle("Descripción")
         val d = description.trim()
         page.colorCard("📝", if (d.isEmpty()) "Agregar una descripción" else "Descripción: $d",
-            "La lee TalkBack cuando alguien toca el sticker. No se ve en la imagen.",
+            "Aparece en la ventana que se abre al tocar el sticker. No se ve en la imagen.",
             Palette.TURQUESA) { show(Screen.DESCRIPCION, announce = "Descripción del sticker") }
 
         page.space(8)
@@ -404,8 +404,9 @@ class TracksActivity : AppCompatActivity() {
     /** Pantalla de la descripción del sticker. */
     private fun descriptionScreen() {
         page.title("Descripción del sticker")
-        page.body("Contá qué muestra el sticker. WhatsApp la guarda con el sticker y TalkBack la lee al tocarlo.", muted = true)
+        page.body("Escribí lo que quieras que aparezca en la ventana que se abre al tocar el sticker en WhatsApp. TalkBack también la lee.", muted = true)
         page.descriptionField(description) { description = it }
+        page.authorField()
         if (description.isNotBlank()) page.secondary("Sacar la descripción") {
             description = ""; say("Descripción sacada."); show(Screen.INICIO, announce = statusText)
         }
@@ -977,7 +978,7 @@ class TracksActivity : AppCompatActivity() {
                     val progress: (String) -> Unit = { msg -> runOnUiThread { showProgress(msg, percentFor(msg)) } }
                     val st = StickerMaker.makeSequence(list, mixFor(), work, stickerText, progress)
                     runOnUiThread { showProgress("Mandando a WhatsApp…", 90) }
-                    BotEngine.sendSticker(st, stickerDescription(description, stickerText))
+                    BotEngine.sendSticker(st, stickerDescription(description, stickerText), StickerAuthor.get(this@TracksActivity))
                 }
                 if (fromProcess) BotEngine.finishProcessInApp()
                 showProgress("Listo. El sticker está en tu chat contigo mismo de WhatsApp.", 100)

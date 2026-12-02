@@ -69,6 +69,51 @@ object WebpTools {
         return out.toByteArray()
     }
 
+    /**
+     * Guarda dentro del sticker los datos que WhatsApp muestra en la ventana que se abre al tocarlo:
+     * nombre del paquete (title) y autor (author). Van en un bloque EXIF con un JSON, como los stickers de las apps
+     * de stickers. Si el sticker ya traía datos, se reemplazan. Devuelve null si no es un WebP con VP8X.
+     */
+    fun withInfo(b: ByteArray, title: String, author: String): ByteArray? {
+        val all = chunks(b)?.filter { it.id != "EXIF" } ?: return null
+        val vp8x = all.firstOrNull { it.id == "VP8X" } ?: return null
+        val json = org.json.JSONObject()
+            .put("sticker-pack-id", java.util.UUID.randomUUID().toString())
+            .put("sticker-pack-name", title)
+            .put("sticker-pack-publisher", author)
+            .put("emojis", org.json.JSONArray())
+            .toString().toByteArray(Charsets.UTF_8)
+        // TIFF mínimo (little endian) con una sola entrada: etiqueta 0x5741, tipo 7 (bytes), el JSON desde el byte 22.
+        val exif = ByteArrayOutputStream()
+        exif.write(byteArrayOf(0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00))
+        val n = json.size
+        exif.write(n and 0xff); exif.write((n shr 8) and 0xff); exif.write((n shr 16) and 0xff); exif.write((n shr 24) and 0xff)
+        exif.write(byteArrayOf(0x16, 0x00, 0x00, 0x00))
+        exif.write(json)
+        val body = ByteArrayOutputStream()
+        for (c in all) {
+            if (c === vp8x) {
+                val d = c.data.copyOf(); d[0] = (d[0].toInt() or 0x08).toByte() // avisa que hay EXIF
+                writeChunk(body, "VP8X", d)
+            } else body.write(c.raw)
+        }
+        writeChunk(body, "EXIF", exif.toByteArray())
+        val out = ByteArrayOutputStream()
+        out.write("RIFF".toByteArray())
+        val size = body.size() + 4
+        out.write(size and 0xff); out.write((size shr 8) and 0xff); out.write((size shr 16) and 0xff); out.write((size shr 24) and 0xff)
+        out.write("WEBP".toByteArray())
+        body.writeTo(out)
+        return out.toByteArray()
+    }
+
+    /** Lee el JSON de datos del sticker (nombre del paquete, autor), o null si no tiene. */
+    fun info(b: ByteArray): org.json.JSONObject? {
+        val exif = chunks(b)?.firstOrNull { it.id == "EXIF" }?.data ?: return null
+        val start = exif.indexOf('{'.code.toByte()).takeIf { it >= 0 } ?: return null
+        return runCatching { org.json.JSONObject(String(exif, start, exif.size - start, Charsets.UTF_8)) }.getOrNull()
+    }
+
     /** Decodifica todos los cuadros completos de un WebP animado: lista de (imagen, duración ms). */
     fun decodeFrames(b: ByteArray): List<Pair<Bitmap, Int>> {
         val all = chunks(b) ?: throw StickerException("No pude leer ese sticker.")

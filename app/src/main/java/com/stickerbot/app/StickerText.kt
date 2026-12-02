@@ -123,7 +123,7 @@ fun stickerDescription(written: String?, text: StickerText?): String =
 /** Campo para la descripción del sticker. */
 fun LinearLayout.descriptionField(initial: String?, onChange: (String) -> Unit) {
     val field = textField("Descripción del sticker",
-        "La lee TalkBack cuando alguien toca el sticker en WhatsApp. No se ve en la imagen. Si la dejás vacía y el sticker tiene texto, se usa ese texto.",
+        "Aparece en la ventana que se abre al tocar el sticker en WhatsApp, y TalkBack la lee. No se ve en la imagen. Si la dejás vacía y el sticker tiene texto, se usa ese texto.",
         initial ?: "")
     field.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
         android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -132,6 +132,25 @@ fun LinearLayout.descriptionField(initial: String?, onChange: (String) -> Unit) 
         override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         override fun afterTextChanged(s: Editable?) { onChange(s?.toString() ?: "") }
+    })
+}
+
+/** Autor del sticker: se recuerda para los próximos. */
+object StickerAuthor {
+    private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("sticker", android.content.Context.MODE_PRIVATE)
+    fun get(ctx: android.content.Context) = prefs(ctx).getString("autor", "") ?: ""
+    fun set(ctx: android.content.Context, v: String) = prefs(ctx).edit().putString("autor", v.trim()).apply()
+}
+
+/** Campo para el autor (aparece debajo de la descripción, en la ventana del sticker). */
+fun LinearLayout.authorField() {
+    val field = textField("Autor", "Aparece debajo de la descripción, en la misma ventana. Queda guardado para los próximos stickers.",
+        StickerAuthor.get(context))
+    field.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS
+    field.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun afterTextChanged(s: Editable?) { StickerAuthor.set(context, s?.toString() ?: "") }
     })
 }
 
